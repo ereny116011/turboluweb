@@ -2338,6 +2338,7 @@ export default {
           for (const [sahip, diger] of [[from, to], [to, from]]) {
             const onceki = await getJSON(`chat:conv:${sahip}:${diger}`);
             await putJSON(`chat:conv:${sahip}:${diger}`, {
+              ...(onceki || {}),
               with: diger, lastAt: now, lastText: ozet, lastFrom: from,
               unread: sahip === to ? ((onceki && onceki.unread) || 0) + 1 : 0
             });
@@ -2453,6 +2454,15 @@ export default {
           const u = await getJSON(`user:${c.with}`);
           liste.push({ ...c, icon: (u && u.icon) || '', isAdmin: Boolean(u && u.isAdmin) });
         }
+        // Uygulama açıkken yoklama yapılır; gelen mesajlar teslim edilmiş sayılır.
+        const simdi = Date.now();
+        for (const c of liste) {
+          if (c.lastFrom && c.lastFrom !== user.username &&
+              (Number(c.deliveredAt) || 0) < (Number(c.lastAt) || 0)) {
+            c.deliveredAt = simdi;
+            await putJSON(`chat:conv:${user.username}:${c.with}`, c);
+          }
+        }
         liste.sort((a, b) => b.lastAt - a.lastAt);
         return json(liste);
       }
@@ -2471,6 +2481,20 @@ export default {
           if (m && m.createdAt > after) mesajlar.push(m);
         }
         mesajlar.sort((a, b) => a.createdAt - b.createdAt);
+        if (url.searchParams.get('receipts') === '1') {
+          const benim = await getJSON(`chat:conv:${user.username}:${other}`);
+          if (benim && benim.lastFrom && benim.lastFrom !== user.username &&
+              (Number(benim.deliveredAt) || 0) < (Number(benim.lastAt) || 0)) {
+            benim.deliveredAt = Date.now();
+            await putJSON(`chat:conv:${user.username}:${other}`, benim);
+          }
+          const karsi = await getJSON(`chat:conv:${other}:${user.username}`);
+          return json({
+            messages: mesajlar.slice(-200),
+            peerDeliveredAt: Number(karsi && karsi.deliveredAt) || 0,
+            peerReadAt: Number(karsi && karsi.readAt) || 0
+          });
+        }
         return json(mesajlar.slice(-200));
       }
 
@@ -2585,6 +2609,8 @@ export default {
         const conv = await getJSON(`chat:conv:${user.username}:${other}`);
         if (conv) {
           conv.unread = 0;
+          conv.readAt = Date.now();
+          conv.deliveredAt = conv.readAt;
           await putJSON(`chat:conv:${user.username}:${other}`, conv);
         }
         return json({ success: true });
