@@ -2353,7 +2353,8 @@ export default {
         if (q.length < 2) return json([]);
         const keys = await listAllKeys('user:');
         const eslesen = keys.map(k => k.slice(5))
-          .filter(name => name !== user.username &&
+          .filter(name => name.toLocaleLowerCase('tr-TR') !==
+              user.username.toLocaleLowerCase('tr-TR') &&
             name.toLocaleLowerCase('tr-TR').includes(q))
           .slice(0, 20);
         const sonuc = [];
@@ -2378,6 +2379,8 @@ export default {
         const arkadaslar = [], gelen = [], giden = [];
         for (const k of keys) {
           const other = k.slice(`chat:friend:${user.username}:`.length);
+          if (other.toLocaleLowerCase('tr-TR') ===
+              user.username.toLocaleLowerCase('tr-TR')) continue;
           const rec = await getJSON(k);
           if (!rec) continue;
           const u = await getJSON(`user:${other}`);
@@ -2398,7 +2401,17 @@ export default {
         const govde = (await readJson().catch(() => null)) || {};
         const other = normalizeUsername(govde.username);
         const action = String(govde.action || '');
-        if (!other || other === user.username) return json({ error: 'Geçerli bir kullanıcı adı gir.' }, 400);
+        if (!other) return json({ error: 'Geçerli bir kullanıcı adı gir.' }, 400);
+        if (other.toLocaleLowerCase('tr-TR') ===
+            user.username.toLocaleLowerCase('tr-TR')) {
+          // Eski kendine istek kayıtları temizlenebilsin diye silmeye izin ver.
+          if (action === 'reject' || action === 'remove') {
+            await deleteKey(`chat:friend:${user.username}:${other}`);
+            await deleteKey(`chat:friend:${other}:${user.username}`);
+            return json({ success: true, status: null });
+          }
+          return json({ error: 'Kendine arkadaşlık isteği gönderemezsin.' }, 400);
+        }
         const hedef = await getJSON(`user:${other}`);
         if (!hedef) return json({ error: 'Kullanıcı bulunamadı.' }, 404);
         const benim = await chatFriendStatus(user.username, other);
