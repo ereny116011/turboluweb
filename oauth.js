@@ -182,7 +182,25 @@
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok || !data.token) throw new Error(data.error || MESSAGES.failed);
+        // Sosyal giriş oturumu Cloudflare'da açılır; ana API'de geçerli
+        // oturumla değiştirilir (köprü). Köprü başarısızsa Cloudflare
+        // oturumu yine de saklanır.
         token = data.token;
+        try {
+          const bridge = await fetch('https://turbolu-api.vercel.app/api/auth/bridge', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              token: data.token,
+              remember: (() => {
+                try { return sessionStorage.getItem('turboluRemember') !== '0'; }
+                catch (_) { return true; }
+              })()
+            })
+          });
+          const bridged = await bridge.json().catch(() => ({}));
+          if (bridge.ok && bridged.token) token = bridged.token;
+        } catch (_) { /* köprü yoksa eski oturumla devam */ }
       }
       if (!token) throw new Error(MESSAGES.failed);
       let hatirla = true;

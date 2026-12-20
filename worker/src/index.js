@@ -1073,6 +1073,82 @@ export default {
         return json({ success: true });
       }
 
+      // === Sosyal giriş köprüsü ===
+      // Sosyal giriş Cloudflare'da yürür ve oturumu orada açar; ana veri
+      // artık bu API'de olduğu için istemci, Cloudflare oturumunu burada
+      // geçerli bir oturumla değiştirir. Token Cloudflare'a sorularak
+      // doğrulanır; kullanıcı burada yoksa profilden oluşturulur.
+      if (path === '/api/auth/bridge' && method === 'POST') {
+        if (await rateLimited(`bridge_rl:${clientIp()}`, 30, 3600)) {
+          return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
+        }
+        const body = await readJson().catch(() => null);
+        const cfToken = body && typeof body.token === 'string' ? body.token : '';
+        if (!UUID_RE.test(cfToken)) {
+          return json({ error: 'Geçersiz oturum.' }, 400);
+        }
+        let profile = null;
+        try {
+          const res = await fetch(
+            'https://shrill-salad-a498.ereny116011.workers.dev/api/profile',
+            { headers: { Authorization: `Bearer ${cfToken}` } });
+          if (res.ok) profile = await res.json().catch(() => null);
+        } catch (_) { /* aşağıda reddedilir */ }
+        if (!profile || !profile.username) {
+          return json({ error: 'Oturum doğrulanamadı.' }, 401);
+        }
+        let user = await getJSON(`user:${profile.username}`);
+        if (!user) {
+          user = {
+            username: String(profile.username),
+            password: '',
+            passwordSet: false,
+            balance: Number(profile.balance) || 0,
+            icon: typeof profile.icon === 'string' ? profile.icon : '',
+            status: 'Online',
+            theme: 'dark',
+            language: 'tr',
+            isAdmin: Boolean(profile.isAdmin),
+            sessions: [],
+            email: typeof profile.email === 'string' ? profile.email : '',
+            emailVerified: Boolean(profile.emailVerified),
+            platform: 'all',
+            setupCompleted: Boolean(profile.setupCompleted),
+            createdAt: profile.createdAt || new Date().toISOString()
+          };
+          await putJSON(`user:${user.username}`, user);
+          if (user.email) {
+            await putJSON(
+              `email:${await sha256Hex(user.email.toLowerCase())}`,
+              { username: user.username });
+          }
+        } else {
+          let changed = false;
+          if (profile.isAdmin && !user.isAdmin) {
+            user.isAdmin = true;
+            changed = true;
+          }
+          if (!user.email && profile.email) {
+            user.email = String(profile.email);
+            user.emailVerified = Boolean(profile.emailVerified);
+            changed = true;
+          }
+          if (changed) await putJSON(`user:${user.username}`, user);
+        }
+        await clearExpiredBan(user);
+        if (banActive(user)) {
+          return json({ error: 'Bu hesap yasaklandı.', banned: true }, 403);
+        }
+        user.lastLogin = new Date().toISOString();
+        const token = await issueSession(user, !body || body.remember !== false);
+        return json({
+          token,
+          username: user.username,
+          balance: user.balance,
+          isAdmin: Boolean(user.isAdmin)
+        });
+      }
+
       // === Profil ===
       if (path === '/api/profile' && method === 'GET') {
         const user = await getUser(request.headers.get('Authorization'));
