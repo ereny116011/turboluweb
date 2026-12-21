@@ -2320,6 +2320,41 @@ export default {
       // Sesli arama WebRTC ile cihazlar arasında; sinyal mesajları buradan geçer.
       const chatConvId = async (a, b) =>
         (await sha256Hex([a, b].sort().join('\n'))).slice(0, 32);
+      const chatIsGroupRef = (v) =>
+        typeof v === 'string' && v.startsWith('group:');
+      // Hedef: kullanıcı adı ya da group:<id>. Geçersizse null.
+      const chatParseTarget = (raw) => {
+        if (chatIsGroupRef(raw)) {
+          const id = raw.slice(6);
+          return /^[a-z0-9]{8,32}$/.test(id) ? 'group:' + id : null;
+        }
+        return normalizeUsername(raw);
+      };
+      const chatGroupIdOf = (ref) => ref.slice(6);
+      async function chatGetGroup(ref) {
+        return getJSON(`chat:group:${chatGroupIdOf(ref)}`);
+      }
+      async function chatRequireMember(me, ref) {
+        const g = await chatGetGroup(ref);
+        return g && Array.isArray(g.members) && g.members.includes(me)
+          ? g : null;
+      }
+      const chatPresenceOf = async (name) => {
+        const pr = await getJSON(`chat:presence:${name}`).catch(() => null);
+        const at = Number(pr && pr.at) || 0;
+        return {
+          online: at > 0 && Date.now() - at < 20000,
+          lastSeen: at,
+          typingWith: (pr && pr.typingWith) || null
+        };
+      };
+      const chatProfileOf = async (name) => {
+        const pr = await getJSON(`chat:profile:${name}`).catch(() => null);
+        return {
+          status: (pr && pr.status) || '',
+          photo: (pr && pr.photo) || ''
+        };
+      };
       async function chatFriendStatus(me, other) {
         const rec = await getJSON(`chat:friend:${me}:${other}`);
         return rec ? rec.status : null;
@@ -2327,24 +2362,54 @@ export default {
       async function chatRequireFriend(me, other) {
         return (await chatFriendStatus(me, other)) === 'accepted';
       }
-      async function chatSaveMessage(from, to, type, body, mediaId) {
-        const convId = await chatConvId(from, to);
+      async function chatSaveMessage(from, to, type, body, mediaId, extra) {
+        const grupMu = chatIsGroupRef(to);
+        const convId = grupMu ? 'group-' + chatGroupIdOf(to)
+          : await chatConvId(from, to);
         const now = Date.now();
         const id = now.toString(36) + Math.random().toString(36).slice(2, 10);
-        const msg = { id, convId, from, to, type, body: body || '', mediaId: mediaId || null, createdAt: now, read: false };
+        const msg = { id, convId, from, to, type, body: body || '', mediaId: mediaId || null, createdAt: now, read: false, ...(extra || {}) };
         await putJSON(`chat:msg:${convId}:${id}`, msg);
-        const ozet = type === 'text' ? body.slice(0, 80) : type === 'image' ? 'Fotoğraf' : type === 'video' ? 'Video' : '';
+        const ozet = type === 'text'
+          ? (grupMu ? body.slice(0, 80) : 'Mesaj')
+          : type === 'image' ? 'Fotoğraf'
+          : type === 'video' ? 'Video'
+          : type === 'audio' ? 'Sesli mesaj' : '';
         if (type !== 'signal') {
-          for (const [sahip, diger] of [[from, to], [to, from]]) {
-            const onceki = await getJSON(`chat:conv:${sahip}:${diger}`);
-            await putJSON(`chat:conv:${sahip}:${diger}`, {
-              ...(onceki || {}),
-              with: diger, lastAt: now, lastText: ozet, lastFrom: from,
-              unread: sahip === to ? ((onceki && onceki.unread) || 0) + 1 : 0
-            });
+          if (grupMu) {
+            const g = await chatGetGroup(to);
+            const uyeler = g && Array.isArray(g.members) ? g.members : [from];
+            for (const sahip of uyeler) {
+              const onceki = await getJSON(`chat:conv:${sahip}:${to}`);
+              await putJSON(`chat:conv:${sahip}:${to}`, {
+                ...(onceki || {}),
+                with: to, isGroup: true, name: (g && g.name) || 'Grup',
+                lastAt: now, lastText: ozet, lastFrom: from,
+                unread: sahip === from ? 0
+                  : ((onceki && onceki.unread) || 0) + 1
+              });
+            }
+          } else {
+            for (const [sahip, diger] of [[from, to], [to, from]]) {
+              const onceki = await getJSON(`chat:conv:${sahip}:${diger}`);
+              await putJSON(`chat:conv:${sahip}:${diger}`, {
+                ...(onceki || {}),
+                with: diger, lastAt: now, lastText: ozet, lastFrom: from,
+                unread: sahip === to ? ((onceki && onceki.unread) || 0) + 1 : 0
+              });
+            }
           }
         }
         return msg;
+      }
+      // Mesajı bulur; yetki kontrolü çağırana aittir.
+      async function chatFindMessage(me, target, id) {
+        if (!/^[a-z0-9-]{6,40}$/.test(String(id || ''))) return null;
+        const convId = chatIsGroupRef(target)
+          ? 'group-' + chatGroupIdOf(target)
+          : await chatConvId(me, target);
+        const m = await getJSON(`chat:msg:${convId}:${id}`);
+        return m ? { msg: m, convId } : null;
       }
 
       if (path === '/api/chat/search' && method === 'GET') {
@@ -2385,7 +2450,8 @@ export default {
           const rec = await getJSON(k);
           if (!rec) continue;
           const u = await getJSON(`user:${other}`);
-          const bilgi = { username: other, icon: (u && u.icon) || '', isAdmin: Boolean(u && u.isAdmin), since: rec.since || null };
+          const profil = await chatProfileOf(other);
+          const bilgi = { username: other, icon: (u && u.icon) || '', isAdmin: Boolean(u && u.isAdmin), since: rec.since || null, status: profil.status, photo: profil.photo, presence: await chatPresenceOf(other) };
           if (rec.status === 'accepted') arkadaslar.push(bilgi);
           else if (rec.status === 'pending_in') gelen.push(bilgi);
           else if (rec.status === 'pending_out') giden.push(bilgi);
@@ -2451,8 +2517,19 @@ export default {
         for (const k of keys) {
           const c = await getJSON(k);
           if (!c) continue;
+          if (c.isGroup || chatIsGroupRef(c.with)) {
+            const g = await chatGetGroup(c.with);
+            if (!g || !g.members.includes(user.username)) continue;
+            liste.push({ ...c, isGroup: true, name: g.name,
+              memberCount: g.members.length, icon: '', isAdmin: false });
+            continue;
+          }
           const u = await getJSON(`user:${c.with}`);
-          liste.push({ ...c, icon: (u && u.icon) || '', isAdmin: Boolean(u && u.isAdmin) });
+          const profil = await chatProfileOf(c.with);
+          liste.push({ ...c, icon: (u && u.icon) || '',
+            isAdmin: Boolean(u && u.isAdmin),
+            status: profil.status, photo: profil.photo,
+            presence: await chatPresenceOf(c.with) });
         }
         // Uygulama açıkken yoklama yapılır; gelen mesajlar teslim edilmiş sayılır.
         const simdi = Date.now();
@@ -2470,15 +2547,28 @@ export default {
       if (path === '/api/chat/messages' && method === 'GET') {
         const user = await getUser(request.headers.get('Authorization'));
         if (!user) return json({ error: 'Yetkisiz' }, 401);
-        const other = normalizeUsername(url.searchParams.get('with'));
+        const other = chatParseTarget(url.searchParams.get('with'));
         const after = Number(url.searchParams.get('after')) || 0;
         if (!other) return json({ error: 'Kullanıcı gerekli.' }, 400);
-        const convId = await chatConvId(user.username, other);
+        const grupMu = chatIsGroupRef(other);
+        let grup = null;
+        if (grupMu) {
+          grup = await chatRequireMember(user.username, other);
+          if (!grup) return json({ error: 'Bu grubun üyesi değilsin.' }, 403);
+        }
+        const convId = grupMu ? 'group-' + chatGroupIdOf(other)
+          : await chatConvId(user.username, other);
         const keys = await listAllKeys(`chat:msg:${convId}:`);
         const mesajlar = [];
         for (const k of keys) {
           const m = await getJSON(k);
-          if (m && m.createdAt > after) mesajlar.push(m);
+          if (!m) continue;
+          // Düzenlenen/silinen/tepki alan mesajlar da yeniden gönderilir;
+          // istemci kimliğe göre birleştirir.
+          const guncel = Math.max(Number(m.createdAt) || 0,
+            Number(m.editedAt) || 0, Number(m.deletedAt) || 0,
+            Number(m.reactionsUpdatedAt) || 0);
+          if (guncel > after) mesajlar.push(m);
         }
         mesajlar.sort((a, b) => a.createdAt - b.createdAt);
         if (url.searchParams.get('receipts') === '1') {
@@ -2488,11 +2578,16 @@ export default {
             benim.deliveredAt = Date.now();
             await putJSON(`chat:conv:${user.username}:${other}`, benim);
           }
-          const karsi = await getJSON(`chat:conv:${other}:${user.username}`);
+          const karsi = grupMu ? null
+            : await getJSON(`chat:conv:${other}:${user.username}`);
           return json({
             messages: mesajlar.slice(-200),
             peerDeliveredAt: Number(karsi && karsi.deliveredAt) || 0,
-            peerReadAt: Number(karsi && karsi.readAt) || 0
+            peerReadAt: Number(karsi && karsi.readAt) || 0,
+            presence: grupMu ? null : await chatPresenceOf(other),
+            profile: grupMu ? null : await chatProfileOf(other),
+            group: grupMu ? { id: grup.id, name: grup.name,
+              owner: grup.owner, members: grup.members } : null
           });
         }
         return json(mesajlar.slice(-200));
@@ -2505,14 +2600,28 @@ export default {
           return json({ error: 'Çok hızlı mesaj gönderiyorsun.' }, 429);
         }
         const govde = (await readJson().catch(() => null)) || {};
-        const other = normalizeUsername(govde.to);
+        const other = chatParseTarget(govde.to);
         const type = ['text', 'signal'].includes(govde.type) ? govde.type : 'text';
         const body = String(govde.body || '').slice(0, type === 'signal' ? 20000 : 4000);
         if (!other || !body.trim()) return json({ error: 'Mesaj boş olamaz.' }, 400);
-        if (!(await chatRequireFriend(user.username, other))) {
+        if (chatIsGroupRef(other)) {
+          if (type === 'signal') return json({ error: 'Grupta arama yok.' }, 400);
+          if (!(await chatRequireMember(user.username, other))) {
+            return json({ error: 'Bu grubun üyesi değilsin.' }, 403);
+          }
+        } else if (!(await chatRequireFriend(user.username, other))) {
           return json({ error: 'Mesaj göndermek için arkadaş olmalısınız.' }, 403);
         }
-        const msg = await chatSaveMessage(user.username, other, type, body, null);
+        const extra = {};
+        if (govde.replyTo && typeof govde.replyTo === 'object') {
+          extra.replyTo = {
+            id: String(govde.replyTo.id || '').slice(0, 40),
+            from: String(govde.replyTo.from || '').slice(0, 40),
+            text: String(govde.replyTo.text || '').slice(0, 1500)
+          };
+        }
+        if (govde.forwarded === true) extra.forwarded = true;
+        const msg = await chatSaveMessage(user.username, other, type, body, null, extra);
         return json({ success: true, message: msg });
       }
 
@@ -2523,16 +2632,25 @@ export default {
           return json({ error: 'Çok fazla medya gönderdin, biraz bekle.' }, 429);
         }
         const govde = (await readJson().catch(() => null)) || {};
-        const other = normalizeUsername(govde.to);
-        const kind = govde.kind === 'video' ? 'video' : 'image';
+        const other = chatParseTarget(govde.to);
+        const kind = ['video', 'audio'].includes(govde.kind)
+          ? govde.kind : 'image';
         const data = String(govde.data || '');
         const mime = String(govde.mime || '');
         const izinli = kind === 'image'
           ? ['image/jpeg', 'image/png', 'image/webp', 'image/gif']
-          : ['video/mp4', 'video/webm', 'video/quicktime'];
+          : kind === 'video'
+            ? ['video/mp4', 'video/webm', 'video/quicktime']
+            : ['audio/mp4', 'audio/m4a', 'audio/aac', 'audio/wav',
+               'audio/x-wav', 'audio/ogg', 'audio/webm', 'audio/mpeg'];
         if (!izinli.includes(mime)) return json({ error: 'Desteklenmeyen dosya türü.' }, 400);
         if (!data || data.length > 8000000) return json({ error: 'Dosya çok büyük (en fazla ~6 MB).' }, 413);
-        if (!other || !(await chatRequireFriend(user.username, other))) {
+        if (!other) return json({ error: 'Kullanıcı gerekli.' }, 400);
+        if (chatIsGroupRef(other)) {
+          if (!(await chatRequireMember(user.username, other))) {
+            return json({ error: 'Bu grubun üyesi değilsin.' }, 403);
+          }
+        } else if (!(await chatRequireFriend(user.username, other))) {
           return json({ error: 'Medya göndermek için arkadaş olmalısınız.' }, 403);
         }
         const mediaId = Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
@@ -2544,7 +2662,19 @@ export default {
         await putJSON(`chat:media:${mediaId}`,
           { id: mediaId, owner: user.username, to: other, kind, mime,
             data: s3te ? '' : data, s3: s3te, createdAt: Date.now() });
-        const msg = await chatSaveMessage(user.username, other, kind, '', mediaId);
+        const sure = Math.max(0, Math.min(3600,
+          Number(govde.durationSec) || 0));
+        const extra = {};
+        if (kind === 'audio' && sure > 0) extra.durationSec = sure;
+        if (govde.replyTo && typeof govde.replyTo === 'object') {
+          extra.replyTo = {
+            id: String(govde.replyTo.id || '').slice(0, 40),
+            from: String(govde.replyTo.from || '').slice(0, 40),
+            text: String(govde.replyTo.text || '').slice(0, 1500)
+          };
+        }
+        if (govde.forwarded === true) extra.forwarded = true;
+        const msg = await chatSaveMessage(user.username, other, kind, '', mediaId, extra);
         return json({ success: true, message: msg });
       }
 
@@ -2555,9 +2685,12 @@ export default {
         if (!/^[a-z0-9]{10,28}$/.test(id)) return json({ error: 'Medya bulunamadı.' }, 404);
         const media = await getJSON(`chat:media:${id}`);
         if (!media) return json({ error: 'Medya bulunamadı.' }, 404);
-        if (media.owner !== user.username && media.to !== user.username) {
-          return json({ error: 'Yetkisiz' }, 403);
+        let erisim = media.owner === user.username ||
+          media.to === user.username;
+        if (!erisim && chatIsGroupRef(media.to)) {
+          erisim = Boolean(await chatRequireMember(user.username, media.to));
         }
+        if (!erisim) return json({ error: 'Yetkisiz' }, 403);
         let data = media.data || '';
         if (!data && media.s3) {
           const r = await s3Istek('GET', `chat/${media.id}`);
@@ -2604,7 +2737,7 @@ export default {
         const user = await getUser(request.headers.get('Authorization'));
         if (!user) return json({ error: 'Yetkisiz' }, 401);
         const govde = (await readJson().catch(() => null)) || {};
-        const other = normalizeUsername(govde.with);
+        const other = chatParseTarget(govde.with);
         if (!other) return json({ error: 'Kullanıcı gerekli.' }, 400);
         const conv = await getJSON(`chat:conv:${user.username}:${other}`);
         if (conv) {
@@ -2614,6 +2747,251 @@ export default {
           await putJSON(`chat:conv:${user.username}:${other}`, conv);
         }
         return json({ success: true });
+      }
+
+      // === Grup sohbeti ===
+      if (path === '/api/chat/group' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        if (await rateLimited(`chat_group:${await sha256Hex(user.username)}`, 20, 3600)) {
+          return json({ error: 'Çok hızlı grup kuruyorsun, biraz bekle.' }, 429);
+        }
+        const govde = (await readJson().catch(() => null)) || {};
+        const name = String(govde.name || '').trim().slice(0, 60);
+        if (!name) return json({ error: 'Grup adı gerekli.' }, 400);
+        const istenen = Array.isArray(govde.members) ? govde.members : [];
+        const members = [user.username];
+        for (const raw of istenen.slice(0, 50)) {
+          const m = normalizeUsername(raw);
+          if (!m || members.includes(m)) continue;
+          if (!(await chatRequireFriend(user.username, m))) {
+            return json({ error: m + ' arkadaşın değil.' }, 403);
+          }
+          members.push(m);
+        }
+        if (members.length < 2) {
+          return json({ error: 'En az bir üye seç.' }, 400);
+        }
+        const id = Date.now().toString(36) +
+          Math.random().toString(36).slice(2, 10);
+        const grup = { id, name, owner: user.username, members,
+          createdAt: Date.now() };
+        await putJSON(`chat:group:${id}`, grup);
+        for (const sahip of members) {
+          await putJSON(`chat:conv:${sahip}:group:${id}`, {
+            with: 'group:' + id, isGroup: true, name,
+            lastAt: grup.createdAt, lastText: 'Grup oluşturuldu',
+            lastFrom: user.username,
+            unread: sahip === user.username ? 0 : 1
+          });
+        }
+        return json({ success: true, group: grup });
+      }
+
+      if (path === '/api/chat/group' && method === 'GET') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        const ref = chatParseTarget('group:' + (url.searchParams.get('id') || ''));
+        if (!ref) return json({ error: 'Grup bulunamadı.' }, 404);
+        const grup = await chatRequireMember(user.username, ref);
+        if (!grup) return json({ error: 'Bu grubun üyesi değilsin.' }, 403);
+        return json({ group: grup });
+      }
+
+      if (path === '/api/chat/group/member' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        const govde = (await readJson().catch(() => null)) || {};
+        const ref = chatParseTarget(govde.group);
+        const action = String(govde.action || '');
+        if (!ref || !chatIsGroupRef(ref)) {
+          return json({ error: 'Grup gerekli.' }, 400);
+        }
+        const grup = await chatGetGroup(ref);
+        if (!grup) return json({ error: 'Grup bulunamadı.' }, 404);
+        if (action === 'leave') {
+          if (!grup.members.includes(user.username)) {
+            return json({ error: 'Bu grubun üyesi değilsin.' }, 403);
+          }
+          grup.members = grup.members.filter(m => m !== user.username);
+          await deleteKey(`chat:conv:${user.username}:${ref}`);
+          if (grup.members.length === 0) {
+            await deleteKey(`chat:group:${grup.id}`);
+            return json({ success: true, group: null });
+          }
+          if (grup.owner === user.username) grup.owner = grup.members[0];
+          await putJSON(`chat:group:${grup.id}`, grup);
+          return json({ success: true, group: grup });
+        }
+        if (grup.owner !== user.username) {
+          return json({ error: 'Yalnızca grup sahibi üye ekleyip çıkarabilir.' }, 403);
+        }
+        const hedef = normalizeUsername(govde.username);
+        if (!hedef) return json({ error: 'Kullanıcı gerekli.' }, 400);
+        if (action === 'add') {
+          if (grup.members.includes(hedef)) {
+            return json({ error: 'Zaten grupta.' }, 409);
+          }
+          if (grup.members.length >= 100) {
+            return json({ error: 'Grup dolu (en fazla 100 kişi).' }, 400);
+          }
+          if (!(await chatRequireFriend(user.username, hedef))) {
+            return json({ error: 'Yalnızca arkadaşlarını ekleyebilirsin.' }, 403);
+          }
+          grup.members.push(hedef);
+          await putJSON(`chat:group:${grup.id}`, grup);
+          await putJSON(`chat:conv:${hedef}:${ref}`, {
+            with: ref, isGroup: true, name: grup.name,
+            lastAt: Date.now(), lastText: 'Gruba eklendin',
+            lastFrom: user.username, unread: 1
+          });
+          return json({ success: true, group: grup });
+        }
+        if (action === 'remove') {
+          if (hedef === grup.owner) {
+            return json({ error: 'Grup sahibi çıkarılamaz.' }, 400);
+          }
+          grup.members = grup.members.filter(m => m !== hedef);
+          await putJSON(`chat:group:${grup.id}`, grup);
+          await deleteKey(`chat:conv:${hedef}:${ref}`);
+          return json({ success: true, group: grup });
+        }
+        return json({ error: 'Geçersiz işlem.' }, 400);
+      }
+
+      // === Mesaj düzenleme / silme / tepki ===
+      if (path === '/api/chat/message/edit' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        const govde = (await readJson().catch(() => null)) || {};
+        const target = chatParseTarget(govde.with);
+        const body = String(govde.body || '').slice(0, 4000);
+        if (!target || !body.trim()) {
+          return json({ error: 'Mesaj boş olamaz.' }, 400);
+        }
+        const bulunan = await chatFindMessage(user.username, target, govde.id);
+        if (!bulunan) return json({ error: 'Mesaj bulunamadı.' }, 404);
+        const m = bulunan.msg;
+        if (m.from !== user.username) {
+          return json({ error: 'Yalnızca kendi mesajını düzenleyebilirsin.' }, 403);
+        }
+        if (m.type !== 'text' || m.deleted) {
+          return json({ error: 'Bu mesaj düzenlenemez.' }, 400);
+        }
+        m.body = body;
+        m.editedAt = Date.now();
+        await putJSON(`chat:msg:${bulunan.convId}:${m.id}`, m);
+        return json({ success: true, message: m });
+      }
+
+      if (path === '/api/chat/message/delete' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        const govde = (await readJson().catch(() => null)) || {};
+        const target = chatParseTarget(govde.with);
+        if (!target) return json({ error: 'Kullanıcı gerekli.' }, 400);
+        const bulunan = await chatFindMessage(user.username, target, govde.id);
+        if (!bulunan) return json({ error: 'Mesaj bulunamadı.' }, 404);
+        const m = bulunan.msg;
+        if (m.from !== user.username) {
+          return json({ error: 'Yalnızca kendi mesajını silebilirsin.' }, 403);
+        }
+        m.deleted = true;
+        m.deletedAt = Date.now();
+        m.body = '';
+        m.mediaId = null;
+        await putJSON(`chat:msg:${bulunan.convId}:${m.id}`, m);
+        return json({ success: true, message: m });
+      }
+
+      if (path === '/api/chat/message/react' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        if (await rateLimited(`chat_react:${await sha256Hex(user.username)}`, 300, 3600)) {
+          return json({ error: 'Çok hızlı tepki veriyorsun.' }, 429);
+        }
+        const govde = (await readJson().catch(() => null)) || {};
+        const target = chatParseTarget(govde.with);
+        const emoji = String(govde.emoji || '');
+        const izinli = ['❤️', '😂', '😮', '😢', '👍', '🙏'];
+        if (!target || !izinli.includes(emoji)) {
+          return json({ error: 'Geçersiz tepki.' }, 400);
+        }
+        if (chatIsGroupRef(target) &&
+            !(await chatRequireMember(user.username, target))) {
+          return json({ error: 'Bu grubun üyesi değilsin.' }, 403);
+        }
+        const bulunan = await chatFindMessage(user.username, target, govde.id);
+        if (!bulunan) return json({ error: 'Mesaj bulunamadı.' }, 404);
+        const m = bulunan.msg;
+        if (m.deleted) return json({ error: 'Silinmiş mesaja tepki verilemez.' }, 400);
+        m.reactions = (m.reactions && typeof m.reactions === 'object')
+          ? m.reactions : {};
+        if (m.reactions[user.username] === emoji) {
+          delete m.reactions[user.username];
+        } else {
+          m.reactions[user.username] = emoji;
+        }
+        m.reactionsUpdatedAt = Date.now();
+        await putJSON(`chat:msg:${bulunan.convId}:${m.id}`, m);
+        return json({ success: true, message: m });
+      }
+
+      // === Çevrimiçi durumu / yazıyor ===
+      if (path === '/api/chat/presence' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        const govde = (await readJson().catch(() => null)) || {};
+        const typingWith = govde.typingWith
+          ? chatParseTarget(govde.typingWith) : null;
+        const onceki = await getJSON(`chat:presence:${user.username}`)
+          .catch(() => null);
+        // Yazım maliyeti: aynı durum 2 saniye içinde tekrar yazılmaz.
+        if (onceki && Date.now() - (Number(onceki.at) || 0) < 2000 &&
+            (onceki.typingWith || null) === typingWith) {
+          return json({ success: true });
+        }
+        await putJSON(`chat:presence:${user.username}`,
+          { at: Date.now(), typingWith });
+        return json({ success: true });
+      }
+
+      // === Profil (durum yazısı + fotoğraf) ===
+      if (path === '/api/chat/profile' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        if (await rateLimited(`chat_profile:${await sha256Hex(user.username)}`, 30, 3600)) {
+          return json({ error: 'Çok hızlı istek gönderiyorsun.' }, 429);
+        }
+        const govde = (await readJson().catch(() => null)) || {};
+        const onceki = await chatProfileOf(user.username);
+        const status = govde.status === undefined
+          ? onceki.status : String(govde.status || '').trim().slice(0, 100);
+        let photo = onceki.photo;
+        if (govde.photo !== undefined) {
+          photo = String(govde.photo || '');
+          if (photo) {
+            const gecerli = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/
+              .test(photo);
+            if (!gecerli) return json({ error: 'Geçersiz fotoğraf.' }, 400);
+            if (photo.length > 280000) {
+              return json({ error: 'Fotoğraf çok büyük (en fazla ~200 KB).' }, 413);
+            }
+          }
+        }
+        await putJSON(`chat:profile:${user.username}`,
+          { status, photo, updatedAt: Date.now() });
+        return json({ success: true, status, photo });
+      }
+
+      if (path === '/api/chat/profile' && method === 'GET') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        const hedef = normalizeUsername(url.searchParams.get('user')) ||
+          user.username;
+        const profil = await chatProfileOf(hedef);
+        return json({ username: hedef, ...profil,
+          presence: await chatPresenceOf(hedef) });
       }
 
       // 404
