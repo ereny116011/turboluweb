@@ -364,8 +364,10 @@ export default {
     }
 
     const json = (data, status = 200) => {
-      /* Başarılı yönetici değişikliği herkese açık önbelleği düşürür. */
-      if (status < 300 && method !== 'GET' && path.startsWith('/api/admin/')) {
+      /* Başarılı yönetici veya forum değişikliği herkese açık önbelleği
+         düşürür. */
+      if (status < 300 && method !== 'GET' &&
+          (path.startsWith('/api/admin/') || path.startsWith('/api/forum/'))) {
         publicCache.clear();
       }
       return new Response(JSON.stringify(data), {
@@ -429,20 +431,26 @@ export default {
 
     const deleteKey = async (key) => env.MC_DB.delete(key);
 
-    /* Gövde boyutu Content-Length başlığına güvenmeden de sınırlanır. */
+    /* Gövde boyutu Content-Length başlığına güvenmeden de sınırlanır.
+       Nesne olmayan geçerli JSON (null, sayı, dizi) boş nesne sayılır;
+       böylece alan okuyan uçlar TypeError ile 500'e düşmez. */
     async function readJson() {
       const text = await request.text();
       if (text.length > govdeSiniri) throw new SyntaxError('body-too-large');
-      return JSON.parse(text);
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? parsed : {};
     }
 
     /* KV list() sayfalı okunur; 1000 anahtar sınırı sessizce veri
        kaybettirmez. */
     const listCache = new Map();
-    async function listAllKeys(prefix) {
+    async function listAllKeys(prefix, taze = false) {
       // KV listeleme kotası sınırlı: kullanıcı listesi 5 dk, diğerleri 15 sn önbellekte.
+      // Hesap taşıma/silme gibi veri kaybına yol açabilecek işlemler
+      // önbelleği atlar (taze=true); bayat liste eksik taşıma demektir.
       const ttl = prefix === 'user:' ? 300000 : 15000;
-      const hit = listCache.get(prefix);
+      const hit = taze ? null : listCache.get(prefix);
       if (hit && Date.now() - hit.at < ttl) return hit.keys;
       const keys = [];
       let cursor;
@@ -801,7 +809,10 @@ export default {
     }
 
     function passwordError(password) {
-      const length = [...String(password || '')].length;
+      /* Nesne/dizi parola "[object Object]" gibi bir metne dönüşüp
+         uzunluk kontrolünden geçemesin. */
+      if (typeof password !== 'string') return 'Parola en az 8 karakter olmalı.';
+      const length = [...password].length;
       if (length < 8) return 'Parola en az 8 karakter olmalı.';
       if (length > 128) return 'Parola en fazla 128 karakter olabilir.';
       return null;
@@ -1015,7 +1026,7 @@ export default {
       if (path === '/api/login' && method === 'POST') {
         const body = (await readJson().catch(() => null)) || {};
         const username = normalizeUsername(body.username);
-        const password = String(body.password || '');
+        const password = typeof body.password === 'string' ? body.password : '';
         if (!username || !password) return json({ error: 'Kullanıcı adı ve parola gerekli' }, 400);
 
         // Kaba kuvvet denemelerini sınırla: aynı IP 15 dakikada en fazla
@@ -1098,6 +1109,22 @@ export default {
           return json({ error: 'Oturum doğrulanamadı.' }, 401);
         }
         let user = await getJSON(`user:${profile.username}`);
+        /* Kullanıcı adı ana API'de değişmiş olabilir; sosyal giriş
+           Cloudflare'da eski adla yürür. Doğrulanmış e-posta dizini
+           yeni adı gösteriyorsa oturum o hesaba açılır, eski adla boş
+           bir hesap oluşturulmaz. */
+        if (!user && profile.email && profile.emailVerified) {
+          const indexed = await getJSON(
+            `email:${await sha256Hex(String(profile.email).toLowerCase())}`);
+          if (indexed && indexed.username) {
+            const aday = await getJSON(`user:${indexed.username}`);
+            if (aday && aday.email &&
+                String(aday.email).toLowerCase() ===
+                  String(profile.email).toLowerCase()) {
+              user = aday;
+            }
+          }
+        }
         if (!user) {
           user = {
             username: String(profile.username),
@@ -1255,40 +1282,448 @@ export default {
         return json({ success: true, setupCompleted: Boolean(user.setupCompleted), isChild: isChildUser(user) });
       }
 
+      /* ==================================================================
+         HESAP ADI DEĞİŞTİRME, HESAP SİLME VE QR EŞLEŞTİRME
+         Kullanıcı adı birçok anahtarın ve kaydın içinde geçer; taşıma ve
+         silme bu yüzden önce bağlı kayıtların tamamını toplar. KV'de
+         işlem (transaction) yoktur: taşımada eski hesap kaydı en son
+         silinir, yarıda kalırsa eski adla giriş hâlâ mümkündür. Silmede
+         önce hesap kapatılır, sonra yan veriler temizlenir.
+         ================================================================== */
+      const adKucuk = (ad) => String(ad || '').toLocaleLowerCase('tr-TR');
+      /* Birebir konuşma kimliği ad çiftinden türetilir; ad değişince
+         kimlik de değişir, mesajlar yeni kimliğin altına kopyalanır. */
+      const chatConvIdHesapla = async (a, b) =>
+        (await sha256Hex([a, b].sort().join('\n'))).slice(0, 32);
+
+      /* Toplu okuma/yazma: her KV işlemi bir HTTP isteğidir, yüzlerce
+         mesaj sıralı işlenirse istek zaman aşımına uğrar. */
+      async function topluCalistir(ogeler, fn) {
+        const PARCA = 10;
+        for (let i = 0; i < ogeler.length; i += PARCA) {
+          await Promise.all(ogeler.slice(i, i + PARCA).map(fn));
+        }
+      }
+
+      /* Kullanıcı adına bağlı kayıtların tamamını okur. Liste önbelleği
+         atlanır; bayat liste eksik taşıma/silme demektir. Forum kayıtları
+         taşımada yazar adı güncellensin diye toplanır; silmede kamusal
+         içerik olduğu için dokunulmaz. */
+      async function hesapBagliKayitlar(username) {
+        const plan = {
+          friends: [], convs: [], karsiConvs: [], groups: [],
+          birebir: [], grupMesajlari: [], mediaIds: new Set(),
+          forumTopics: [], forumPosts: [], purchaseRequests: [],
+          pointLogs: [], oauthLinks: [], pwdResets: [], oauthCodes: [],
+          qrKayitlari: []
+        };
+
+        const friendKeys = await listAllKeys(`chat:friend:${username}:`, true);
+        await topluCalistir(friendKeys, async (k) => {
+          const other = k.slice(`chat:friend:${username}:`.length);
+          const [benim, karsi] = await Promise.all([
+            getJSON(k), getJSON(`chat:friend:${other}:${username}`)]);
+          plan.friends.push({ other, benim, karsi });
+        });
+
+        const convKeys = await listAllKeys(`chat:conv:${username}:`, true);
+        await topluCalistir(convKeys, async (k) => {
+          const withRef = k.slice(`chat:conv:${username}:`.length);
+          const kayit = await getJSON(k);
+          if (kayit) plan.convs.push({ withRef, kayit });
+        });
+
+        /* Birebir konuşulanlar: arkadaşlar + sohbet kaydı olanlar
+           (arkadaşlıktan çıkılmış ama geçmiş kalmış olabilir). */
+        const digerler = new Set();
+        for (const f of plan.friends) digerler.add(f.other);
+        for (const c of plan.convs) {
+          if (!c.withRef.startsWith('group:')) digerler.add(c.withRef);
+        }
+        digerler.delete(username);
+        await topluCalistir([...digerler], async (other) => {
+          const karsiConv = await getJSON(`chat:conv:${other}:${username}`);
+          if (karsiConv) plan.karsiConvs.push({ other, kayit: karsiConv });
+          const convId = await chatConvIdHesapla(username, other);
+          const msgKeys = await listAllKeys(`chat:msg:${convId}:`, true);
+          const mesajlar = [];
+          await topluCalistir(msgKeys, async (k) => {
+            const m = await getJSON(k);
+            if (m) mesajlar.push(m);
+          });
+          plan.birebir.push({ other, convId, mesajlar });
+        });
+
+        const groupKeys = await listAllKeys('chat:group:', true);
+        await topluCalistir(groupKeys, async (k) => {
+          const g = await getJSON(k);
+          if (g && Array.isArray(g.members) && g.members.includes(username)) {
+            plan.groups.push(g);
+          }
+        });
+        await topluCalistir(plan.groups, async (g) => {
+          const convId = 'group-' + g.id;
+          const msgKeys = await listAllKeys(`chat:msg:${convId}:`, true);
+          const mesajlar = [];
+          await topluCalistir(msgKeys, async (k) => {
+            const m = await getJSON(k);
+            if (m && (m.from === username ||
+                (m.reactions && m.reactions[username] !== undefined) ||
+                (m.replyTo && m.replyTo.from === username))) {
+              mesajlar.push(m);
+            }
+          });
+          plan.grupMesajlari.push({ group: g, convId, mesajlar });
+        });
+
+        for (const b of plan.birebir) {
+          for (const m of b.mesajlar) if (m.mediaId) plan.mediaIds.add(m.mediaId);
+        }
+        for (const gm of plan.grupMesajlari) {
+          for (const m of gm.mesajlar) if (m.mediaId) plan.mediaIds.add(m.mediaId);
+        }
+
+        const topicKeys = await listAllKeys('forum:topic:', true);
+        await topluCalistir(topicKeys, async (k) => {
+          const t = await getJSON(k);
+          if (t && (t.author === username || t.lastReplyBy === username)) {
+            plan.forumTopics.push(t);
+          }
+        });
+        const postKeys = await listAllKeys('forum:post:', true);
+        await topluCalistir(postKeys, async (k) => {
+          const p = await getJSON(k);
+          if (p && (p.author === username ||
+              (Array.isArray(p.likes) && p.likes.includes(username)))) {
+            plan.forumPosts.push({ key: k, post: p });
+          }
+        });
+
+        const taramalar = [
+          ['purchase_request:', plan.purchaseRequests,
+            (r) => r && r.user === username],
+          ['point_log:', plan.pointLogs,
+            (r) => r && (r.user === username || r.by === username)],
+          ['oauth:', plan.oauthLinks, (r) => r === username],
+          ['pwd_reset:', plan.pwdResets, (r) => r && r.userId === username],
+          ['oauth_code:', plan.oauthCodes, (r) => r && r.username === username],
+          ['chat:qr:', plan.qrKayitlari, (r) => r && r.username === username]
+        ];
+        for (const [prefix, hedef, eslesir] of taramalar) {
+          const keys = await listAllKeys(prefix, true);
+          await topluCalistir(keys, async (k) => {
+            const kayit = await getJSON(k);
+            if (eslesir(kayit)) hedef.push({ key: k, kayit });
+          });
+        }
+        return plan;
+      }
+
+      function mesajdaAdDegistir(m, eski, yeni) {
+        const kopya = { ...m };
+        if (kopya.from === eski) kopya.from = yeni;
+        if (kopya.to === eski) kopya.to = yeni;
+        if (kopya.replyTo && kopya.replyTo.from === eski) {
+          kopya.replyTo = { ...kopya.replyTo, from: yeni };
+        }
+        if (kopya.reactions && kopya.reactions[eski] !== undefined) {
+          kopya.reactions = { ...kopya.reactions, [yeni]: kopya.reactions[eski] };
+          delete kopya.reactions[eski];
+        }
+        return kopya;
+      }
+
+      /* Hesabı yeni kullanıcı adına taşır. Eski oturumlar iptal edilir;
+         çağıran yeni oturumu issueSession ile açar. Dönen nesne yeni
+         kullanıcı kaydıdır. */
+      async function kullaniciAdiniTasi(user, yeniAd) {
+        const eskiAd = user.username;
+        const plan = await hesapBagliKayitlar(eskiAd);
+        const [chatProfile, chatKey, chatPresence, notificationSub] =
+          await Promise.all([
+            getJSON(`chat:profile:${eskiAd}`),
+            getJSON(`chat:key:${eskiAd}`),
+            getJSON(`chat:presence:${eskiAd}`),
+            getJSON(`notification_sub:${eskiAd}`)
+          ]);
+
+        /* 1) Ortak kayıtlar yerinde güncellenir, yeni anahtarlar yazılır.
+              Eski anahtarlar bu aşamada silinmez. */
+        await topluCalistir(plan.friends, async (f) => {
+          if (f.benim) await putJSON(`chat:friend:${yeniAd}:${f.other}`, f.benim);
+          if (f.karsi) await putJSON(`chat:friend:${f.other}:${yeniAd}`, f.karsi);
+        });
+        await topluCalistir(plan.convs, async (c) => {
+          const kayit = { ...c.kayit };
+          if (kayit.lastFrom === eskiAd) kayit.lastFrom = yeniAd;
+          await putJSON(`chat:conv:${yeniAd}:${c.withRef}`, kayit);
+        });
+        await topluCalistir(plan.karsiConvs, async (c) => {
+          const kayit = { ...c.kayit, with: yeniAd };
+          if (kayit.lastFrom === eskiAd) kayit.lastFrom = yeniAd;
+          await putJSON(`chat:conv:${c.other}:${yeniAd}`, kayit);
+        });
+        /* Diğer üyelerin grup sohbet kayıtlarında son gönderen eski ad
+           kalmasın. */
+        await topluCalistir(plan.groups, async (g) => {
+          const grup = {
+            ...g,
+            owner: g.owner === eskiAd ? yeniAd : g.owner,
+            members: g.members.map((m) => (m === eskiAd ? yeniAd : m))
+          };
+          await putJSON(`chat:group:${g.id}`, grup);
+          await topluCalistir(grup.members, async (uye) => {
+            if (uye === yeniAd) return;
+            const kayit = await getJSON(`chat:conv:${uye}:group:${g.id}`);
+            if (kayit && kayit.lastFrom === eskiAd) {
+              kayit.lastFrom = yeniAd;
+              await putJSON(`chat:conv:${uye}:group:${g.id}`, kayit);
+            }
+          });
+        });
+        await topluCalistir(plan.birebir, async (b) => {
+          const yeniConvId = await chatConvIdHesapla(yeniAd, b.other);
+          await topluCalistir(b.mesajlar, async (m) => {
+            const kopya = mesajdaAdDegistir(m, eskiAd, yeniAd);
+            kopya.convId = yeniConvId;
+            await putJSON(`chat:msg:${yeniConvId}:${m.id}`, kopya);
+          });
+        });
+        await topluCalistir(plan.grupMesajlari, async (gm) => {
+          await topluCalistir(gm.mesajlar, async (m) => {
+            await putJSON(`chat:msg:${gm.convId}:${m.id}`,
+              mesajdaAdDegistir(m, eskiAd, yeniAd));
+          });
+        });
+        await topluCalistir([...plan.mediaIds], async (mediaId) => {
+          const media = await getJSON(`chat:media:${mediaId}`);
+          if (!media) return;
+          if (media.owner === eskiAd) media.owner = yeniAd;
+          if (media.to === eskiAd) media.to = yeniAd;
+          await putJSON(`chat:media:${mediaId}`, media);
+        });
+        await topluCalistir(plan.forumTopics, async (t) => {
+          const konu = { ...t };
+          if (konu.author === eskiAd) konu.author = yeniAd;
+          if (konu.lastReplyBy === eskiAd) konu.lastReplyBy = yeniAd;
+          await putJSON(`forum:topic:${t.id}`, konu);
+        });
+        await topluCalistir(plan.forumPosts, async ({ key, post }) => {
+          const kopya = { ...post };
+          if (kopya.author === eskiAd) kopya.author = yeniAd;
+          if (Array.isArray(kopya.likes)) {
+            kopya.likes = kopya.likes.map((n) => (n === eskiAd ? yeniAd : n));
+          }
+          await putJSON(key, kopya);
+        });
+        await topluCalistir(plan.purchaseRequests, async ({ key, kayit }) => {
+          await putJSON(key, { ...kayit, user: yeniAd });
+        });
+        await topluCalistir(plan.pointLogs, async ({ key, kayit }) => {
+          const kopya = { ...kayit };
+          if (kopya.user === eskiAd) kopya.user = yeniAd;
+          if (kopya.by === eskiAd) kopya.by = yeniAd;
+          await putJSON(key, kopya);
+        });
+        await topluCalistir(plan.oauthLinks, async ({ key }) => {
+          await putJSON(key, yeniAd);
+        });
+        if (user.email) {
+          await putJSON(
+            `email:${await sha256Hex(String(user.email).toLowerCase())}`,
+            { username: yeniAd });
+        }
+        if (chatProfile) await putJSON(`chat:profile:${yeniAd}`, chatProfile);
+        if (chatKey) await putJSON(`chat:key:${yeniAd}`, chatKey);
+        if (chatPresence) {
+          const presence = { ...chatPresence };
+          if (presence.typingWith === eskiAd) presence.typingWith = yeniAd;
+          await putJSON(`chat:presence:${yeniAd}`, presence);
+        }
+        if (notificationSub) {
+          await putJSON(`notification_sub:${yeniAd}`, notificationSub);
+        }
+
+        /* 2) Yeni hesap kaydı yazılır, eski oturumlar iptal edilir. */
+        const yeniUser = { ...user, username: yeniAd, sessions: [] };
+        delete yeniUser.token;
+        delete yeniUser.tokenExpiresAt;
+        await putJSON(`user:${yeniAd}`, yeniUser);
+        await topluCalistir(
+          Array.isArray(user.sessions) ? user.sessions : [],
+          async (s) => { await tokenIndexSil(s.tokenHash); });
+
+        /* 3) Eski anahtarlar ve eski ada bağlı tek kullanımlık kayıtlar
+              (sıfırlama bağlantısı, sosyal giriş kodu, QR) silinir. */
+        const silinecekler = [
+          `user:${eskiAd}`, `chat:profile:${eskiAd}`, `chat:key:${eskiAd}`,
+          `chat:presence:${eskiAd}`, `notification_sub:${eskiAd}`,
+          `profile_rl:${eskiAd}`, `buy_rl:${eskiAd}`,
+          `login_fail_user:${await sha256Hex(adKucuk(eskiAd))}`,
+          ...plan.friends.flatMap((f) => [
+            `chat:friend:${eskiAd}:${f.other}`,
+            `chat:friend:${f.other}:${eskiAd}`]),
+          ...plan.convs.map((c) => `chat:conv:${eskiAd}:${c.withRef}`),
+          ...plan.karsiConvs.map((c) => `chat:conv:${c.other}:${eskiAd}`),
+          ...plan.birebir.flatMap((b) =>
+            b.mesajlar.map((m) => `chat:msg:${b.convId}:${m.id}`)),
+          ...plan.pwdResets.map((r) => r.key),
+          ...plan.oauthCodes.map((r) => r.key),
+          ...plan.qrKayitlari.map((r) => r.key)
+        ];
+        await topluCalistir(silinecekler, async (k) => { await deleteKey(k); });
+        listCache.clear();
+        publicCache.clear();
+        return yeniUser;
+      }
+
       /* Hesap kaydını ve ona bağlı kayıtları siler. Yönetici silme ucu ve
-         kullanıcının kendi hesabını silme ucu bu yardımcıyı kullanır. */
+         kullanıcının kendi hesabını silme ucu bu yardımcıyı kullanır.
+         Birebir konuşmalar bütünüyle silinir (karşı tarafın o konuşmadaki
+         mesajları da gider); grup mesajları mezar taşına çevrilir, grup
+         geçmişi bozulmaz. Forum içeriği kamusal olduğu için kalır. */
       async function hesapKaydiniSil(user) {
         const username = user.username;
+        const plan = await hesapBagliKayitlar(username);
+
+        /* Önce hesap kapatılır: kayıt ve oturumlar silinir. */
         await deleteKey(`user:${username}`);
-        for (const s of (Array.isArray(user.sessions) ? user.sessions : [])) {
-          await tokenIndexSil(s.tokenHash);
-        }
+        await topluCalistir(
+          Array.isArray(user.sessions) ? user.sessions : [],
+          async (s) => { await tokenIndexSil(s.tokenHash); });
         if (user.email) {
-          await deleteKey(`email:${await sha256Hex(String(user.email).toLowerCase())}`);
+          await deleteKey(
+            `email:${await sha256Hex(String(user.email).toLowerCase())}`);
         }
 
-        // Sosyal giriş bağlantıları (değerler JSON olarak saklanır).
-        const oauthKeys = await listAllKeys('oauth:');
-        for (const k of oauthKeys) {
-          const linked = await getJSON(k);
-          if (linked === username) await deleteKey(k);
-        }
+        /* Gruplardan çıkılır; sahip ise sahiplik devredilir, grup boş
+           kalırsa grup ve mesajları silinir. Kendi grup mesajları mezar
+           taşına çevrilir, tepkiler kaldırılır. */
+        await topluCalistir(plan.grupMesajlari, async (gm) => {
+          const g = gm.group;
+          const kalanlar = g.members.filter((m) => m !== username);
+          if (kalanlar.length === 0) {
+            const msgKeys = await listAllKeys(`chat:msg:${gm.convId}:`, true);
+            await topluCalistir(msgKeys, async (k) => { await deleteKey(k); });
+            await deleteKey(`chat:group:${g.id}`);
+            return;
+          }
+          const grup = {
+            ...g, members: kalanlar,
+            owner: g.owner === username ? kalanlar[0] : g.owner
+          };
+          await putJSON(`chat:group:${g.id}`, grup);
+          await topluCalistir(gm.mesajlar, async (m) => {
+            const kopya = { ...m };
+            if (kopya.from === username) {
+              kopya.deleted = true;
+              kopya.deletedAt = Date.now();
+              kopya.body = '';
+              kopya.mediaId = null;
+            }
+            if (kopya.reactions) delete kopya.reactions[username];
+            if (kopya.replyTo && kopya.replyTo.from === username) {
+              kopya.replyTo = { ...kopya.replyTo, text: '' };
+            }
+            await putJSON(`chat:msg:${gm.convId}:${m.id}`, kopya);
+          });
+        });
 
-        await deleteKey(`notification_sub:${username}`);
+        /* Medya kayıtları ve (varsa) S3 dosyaları silinir. */
+        await topluCalistir([...plan.mediaIds], async (mediaId) => {
+          const media = await getJSON(`chat:media:${mediaId}`);
+          if (media && media.s3) {
+            try { await s3Istek('DELETE', `chat/${mediaId}`); } catch (_) {}
+          }
+          await deleteKey(`chat:media:${mediaId}`);
+        });
 
-        // Kullanıcıya ait market talepleri.
-        const requestKeys = await listAllKeys('purchase_request:');
-        for (const k of requestKeys) {
-          const req = await getJSON(k);
-          if (req && req.user === username) await deleteKey(k);
-        }
+        const silinecekler = [
+          `chat:profile:${username}`, `chat:key:${username}`,
+          `chat:presence:${username}`, `notification_sub:${username}`,
+          `profile_rl:${username}`, `buy_rl:${username}`,
+          `login_fail_user:${await sha256Hex(adKucuk(username))}`,
+          ...plan.friends.flatMap((f) => [
+            `chat:friend:${username}:${f.other}`,
+            `chat:friend:${f.other}:${username}`]),
+          ...plan.convs.map((c) => `chat:conv:${username}:${c.withRef}`),
+          ...plan.karsiConvs.map((c) => `chat:conv:${c.other}:${username}`),
+          ...plan.birebir.flatMap((b) =>
+            b.mesajlar.map((m) => `chat:msg:${b.convId}:${m.id}`)),
+          ...plan.purchaseRequests.map((r) => r.key),
+          ...plan.pointLogs.map((r) => r.key),
+          ...plan.oauthLinks.map((r) => r.key),
+          ...plan.pwdResets.map((r) => r.key),
+          ...plan.oauthCodes.map((r) => r.key),
+          ...plan.qrKayitlari.map((r) => r.key)
+        ];
+        await topluCalistir(silinecekler, async (k) => { await deleteKey(k); });
+        listCache.clear();
+        publicCache.clear();
+      }
 
-        // Kullanıcıya ait şifre sıfırlama kodları.
-        const resetKeys = await listAllKeys('pwd_reset:');
-        for (const k of resetKeys) {
-          const reset = await getJSON(k);
-          if (reset && reset.userId === username) await deleteKey(k);
+      /* Parola doğrulaması: parolası olan hesapta parola şarttır.
+         Parolası olmayan (yalnızca sosyal giriş) hesapta parola
+         doğrulanamaz; bu durumda istemcinin kullanıcı adını onay
+         olarak göndermesi (confirm) kabul edilir. */
+      async function hesapOnayiGecerliMi(user, govde) {
+        if (user.passwordSet !== false) {
+          return typeof govde.password === 'string' && govde.password.length > 0 &&
+            await verifyPassword(govde.password, user.password);
         }
+        return adKucuk(normalizeUsername(govde.confirm)) === adKucuk(user.username);
+      }
+
+      // === Kullanıcı adı değiştir ===
+      if (path === '/api/account/username' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        if (user.isAdmin) {
+          /* Yönetici adı boşalırsa otomatik admin oluşturma devreye
+             girer; bu yüzden yönetici adı buradan değiştirilemez. */
+          return json({ error: 'Yönetici hesabının adı buradan değiştirilemez.' }, 400);
+        }
+        if (await rateLimited(`username_rl:${await sha256Hex(adKucuk(user.username))}`, 5, 3600) ||
+            await rateLimited(`username_rl_ip:${clientIp()}`, 20, 3600)) {
+          return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
+        }
+        const govde = (await readJson().catch(() => null)) || {};
+        const yeniAd = normalizeUsername(govde.newUsername);
+        const adHatasi = usernameError(yeniAd);
+        if (adHatasi) return json({ error: adHatasi }, 400);
+        if (yeniAd === user.username) {
+          return json({ error: 'Zaten bu kullanıcı adını kullanıyorsun.' }, 400);
+        }
+        if (!(await hesapOnayiGecerliMi(user, govde))) {
+          return json({
+            error: user.passwordSet !== false
+              ? 'Kullanıcı adını değiştirmek için parolan gerekli.'
+              : 'Bu hesapta parola yok. Onay için kullanıcı adını yaz.'
+          }, 403);
+        }
+        /* Aynı anda iki taşıma/silme birbirine karışmasın. Kilit süreç
+           içidir; çok örnekli dağıtımda benzersizlik kontrolü yine de
+           yazımdan hemen önce tekrarlanır. */
+        return withLock('account-rename', async () => {
+          const tazeUser = await getJSON(`user:${user.username}`);
+          if (!tazeUser) return json({ error: 'Yetkisiz' }, 401);
+          if (await env.MC_DB.get(`user:${yeniAd}`)) {
+            return json({ error: 'Bu kullanıcı adı alınmış' }, 409);
+          }
+          /* Büyük/küçük harf farkıyla taklit ad alınamaz; yalnızca kendi
+             adının harf durumunu değiştirmek serbesttir. */
+          const existingKeys = await listAllKeys('user:', true);
+          for (const k of existingKeys) {
+            const existing = k.slice('user:'.length);
+            if (existing !== user.username &&
+                adKucuk(existing) === adKucuk(yeniAd)) {
+              return json({ error: 'Bu kullanıcı adı alınmış' }, 409);
+            }
+          }
+          const yeniUser = await kullaniciAdiniTasi(tazeUser, yeniAd);
+          const token = await issueSession(yeniUser, true);
+          return json({ ok: true, success: true, username: yeniAd, token });
+        });
       }
 
       // === Hesabı sil (kullanıcı kendi hesabını siler) ===
@@ -1298,27 +1733,134 @@ export default {
         if (user.isAdmin) {
           return json({ error: 'Yönetici hesabı buradan silinemez.' }, 400);
         }
-
+        if (await rateLimited(`account_delete_rl:${await sha256Hex(adKucuk(user.username))}`, 5, 3600) ||
+            await rateLimited(`account_delete_rl_ip:${clientIp()}`, 20, 3600)) {
+          return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
+        }
         const govde = (await readJson().catch(() => null)) || {};
-        const onay = normalizeUsername(govde.confirm);
-        if (!onay) return json({ error: 'Onay için kullanıcı adını yaz.' }, 400);
-        if (onay.toLowerCase() !== String(user.username).toLowerCase()) {
+        /* Eski web istemcisi onay için kullanıcı adı gönderir; gönderilmişse
+           eşleşmelidir. */
+        if (govde.confirm !== undefined &&
+            adKucuk(normalizeUsername(govde.confirm)) !== adKucuk(user.username)) {
           return json({ error: 'Kullanıcı adı eşleşmiyor.' }, 400);
         }
         /* Çalınan oturum tek başına hesabı silemesin. */
-        if (user.passwordSet !== false &&
-            !(await verifyPassword(String(govde.password || ''), user.password))) {
-          return json({ error: 'Hesabı silmek için parolan gerekli.' }, 403);
+        if (!(await hesapOnayiGecerliMi(user, govde))) {
+          return json({
+            error: user.passwordSet !== false
+              ? 'Hesabı silmek için parolan gerekli.'
+              : 'Bu hesapta parola yok. Onay için kullanıcı adını yaz.'
+          }, 403);
         }
+        return withLock('account-rename', async () => {
+          const tazeUser = await getJSON(`user:${user.username}`);
+          if (!tazeUser) return json({ error: 'Yetkisiz' }, 401);
+          await hesapKaydiniSil(tazeUser);
+          return json({ ok: true, success: true, message: 'Hesabın kalıcı olarak silindi.' });
+        });
+      }
 
-        await hesapKaydiniSil(user);
-        return json({ success: true, message: 'Hesabın kalıcı olarak silindi.' });
+      /* === QR eşleştirme (WhatsApp Web tarzı) ===
+         Oturumsuz cihaz kod alır ve QR olarak gösterir; oturumlu cihaz
+         kodu onaylar; oturumsuz cihaz durumu yoklayıp tek seferlik
+         oturum token'ını alır. Kod 256 bit rastgeledir, sunucuda
+         yalnızca özeti saklanır ve 120 saniye geçerlidir. */
+      const QR_TTL_SEC = 120;
+      const qrAnahtari = async (code) => `chat:qr:${await sha256Hex(code)}`;
+      const qrKodGecerliMi = (code) =>
+        typeof code === 'string' && /^[A-Za-z0-9_-]{32,64}$/.test(code);
+
+      if (path === '/api/chat/qr/start' && method === 'POST') {
+        if (await rateLimited(`qr_start_rl:${clientIp()}`, 30, 3600)) {
+          return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
+        }
+        const baytlar = crypto.getRandomValues(new Uint8Array(32));
+        let ikili = '';
+        for (const b of baytlar) ikili += String.fromCharCode(b);
+        const code = btoa(ikili)
+          .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        await env.MC_DB.put(await qrAnahtari(code), JSON.stringify({
+          status: 'pending',
+          createdAt: Date.now(),
+          expiry: Date.now() + QR_TTL_SEC * 1000
+        }), { expirationTtl: QR_TTL_SEC });
+        return json({ ok: true, code, expiresIn: QR_TTL_SEC });
+      }
+
+      if (path === '/api/chat/qr/status' && method === 'GET') {
+        const code = url.searchParams.get('code') || '';
+        if (!qrKodGecerliMi(code)) return json({ status: 'expired' });
+        const anahtar = await qrAnahtari(code);
+        /* Token yalnızca bir kez verilir; eşzamanlı yoklamalar kilitte
+           sıraya girer. */
+        return withLock(`qr:${anahtar}`, async () => {
+          const kayit = await getJSON(anahtar);
+          if (!kayit || Number(kayit.expiry) <= Date.now()) {
+            if (kayit) await deleteKey(anahtar);
+            /* Geçersiz kod tahminlerini sınırla; meşru yoklama (kayıt
+               varken) sayaç artırmaz. */
+            if (!kayit &&
+                await rateLimited(`qr_status_fail:${clientIp()}`, 60, 3600)) {
+              return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
+            }
+            return json({ status: 'expired' });
+          }
+          if (kayit.status !== 'approved' || !kayit.username) {
+            return json({ status: 'pending' });
+          }
+          await deleteKey(anahtar);
+          const user = await getJSON(`user:${kayit.username}`);
+          await clearExpiredBan(user);
+          if (!user || banActive(user)) return json({ status: 'expired' });
+          user.lastLogin = new Date().toISOString();
+          const token = await issueSession(user, true);
+          return json({ status: 'approved', token, username: user.username });
+        });
+      }
+
+      if (path === '/api/chat/qr/approve' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        if (await rateLimited(`qr_approve_rl:${await sha256Hex(adKucuk(user.username))}`, 20, 3600) ||
+            await rateLimited(`qr_approve_rl_ip:${clientIp()}`, 60, 3600)) {
+          return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
+        }
+        const govde = (await readJson().catch(() => null)) || {};
+        const code = govde.code;
+        if (!qrKodGecerliMi(code)) {
+          return json({ error: 'Kod geçersiz veya süresi dolmuş.' }, 400);
+        }
+        const anahtar = await qrAnahtari(code);
+        return withLock(`qr:${anahtar}`, async () => {
+          const kayit = await getJSON(anahtar);
+          if (!kayit || Number(kayit.expiry) <= Date.now()) {
+            if (kayit) await deleteKey(anahtar);
+            return json({ error: 'Kod geçersiz veya süresi dolmuş.' }, 400);
+          }
+          if (kayit.status === 'approved') {
+            return json({ error: 'Bu kod zaten onaylanmış.' }, 409);
+          }
+          const kalanSec = Math.max(1,
+            Math.ceil((Number(kayit.expiry) - Date.now()) / 1000));
+          await env.MC_DB.put(anahtar, JSON.stringify({
+            status: 'approved',
+            username: user.username,
+            createdAt: kayit.createdAt,
+            expiry: kayit.expiry,
+            approvedAt: Date.now()
+          }), { expirationTtl: kalanSec });
+          return json({ ok: true, success: true });
+        });
       }
 
       // === Şifre değiştir ===
       if (path === '/api/password' && method === 'PUT') {
         const user = await getUser(request.headers.get('Authorization'));
         if (!user) return json({ error: 'Yetkisiz' }, 401);
+        /* Çalınan oturumla mevcut parola tahminini sınırla. */
+        if (await rateLimited(`password_rl:${await sha256Hex(adKucuk(user.username))}`, 10, 3600)) {
+          return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
+        }
         const { oldPassword, newPassword } = (await readJson().catch(() => null)) || {};
         if (!(await verifyPassword(String(oldPassword || ''), user.password))) return json({ error: 'Mevcut parola yanlış' }, 400);
         const sifreHatasi = passwordError(newPassword);
@@ -1515,7 +2057,7 @@ export default {
           // GitHub'a ulaşılamazsa son bilinen veriyi döndür.
           console.error('Sürüm bilgisi alınamadı:', error && (error.stack || error.message));
           if (cached && cached.veri) return json(cached.veri);
-          return json({ error: 'Sürüm bilgisi alınamadı', neden: String((error && error.message) || error) }, 502);
+          return json({ error: 'Sürüm bilgisi alınamadı' }, 502);
         }
       }
 
@@ -2085,30 +2627,62 @@ export default {
       });
 
       if (path === '/api/forum/categories' && method === 'GET') {
-        const topics = await forumTopics();
-        const categories = FORUM_CATEGORIES.map((c) => {
-          const mine = topics.filter((t) => t.category === c.slug);
-          const last = mine.sort((a, b) => (b.lastReplyAt || 0) - (a.lastReplyAt || 0))[0] || null;
-          return {
-            ...c,
-            topicCount: mine.length,
-            messageCount: mine.reduce((n, t) => n + (t.postIds || []).length, 0),
-            lastTopic: last ? { id: last.id, title: last.title, lastReplyBy: last.lastReplyBy || last.author, lastReplyAt: last.lastReplyAt || last.createdAt } : null
+        /* Her istek tüm konuları tarıyordu; kısa önbellek yeterli,
+           forum yazmalarında önbellek düşürülür. */
+        const veri = await cachedPublic('forum-categories', async () => {
+          const topics = await forumTopics();
+          const categories = FORUM_CATEGORIES.map((c) => {
+            const mine = topics.filter((t) => t.category === c.slug);
+            const last = mine.sort((a, b) => (b.lastReplyAt || 0) - (a.lastReplyAt || 0))[0] || null;
+            return {
+              ...c,
+              topicCount: mine.length,
+              messageCount: mine.reduce((n, t) => n + (t.postIds || []).length, 0),
+              lastTopic: last ? { id: last.id, title: last.title, lastReplyBy: last.lastReplyBy || last.author, lastReplyAt: last.lastReplyAt || last.createdAt } : null
+            };
+          });
+          const stats = {
+            topicCount: topics.length,
+            messageCount: topics.reduce((n, t) => n + (t.postIds || []).length, 0)
           };
+          return { categories, stats };
         });
-        const stats = {
-          topicCount: topics.length,
-          messageCount: topics.reduce((n, t) => n + (t.postIds || []).length, 0)
-        };
-        return json({ categories, stats });
+        return json(veri);
       }
 
       if (path === '/api/forum/topics' && method === 'GET') {
         const category = url.searchParams.get('category') || '';
-        const q = (url.searchParams.get('q') || '').toLocaleLowerCase('tr-TR').trim();
+        const q = (url.searchParams.get('q') || '').toLocaleLowerCase('tr-TR').trim().slice(0, 100);
         const sort = url.searchParams.get('sort') || 'hot';
         const page = Math.max(1, Math.trunc(Number(url.searchParams.get('page')) || 1));
         const perPage = 20;
+        /* Arama her konunun mesajlarını okur; ucuz isteklerle KV
+           taratılamasın diye hız sınırı var. Aramasız liste kısa
+           önbellekten döner. */
+        if (q && await rateLimited(`forum_search_rl:${clientIp()}`, 120, 3600)) {
+          return json({ error: 'Çok fazla arama. Lütfen daha sonra tekrar dene.' }, 429);
+        }
+        if (!q) {
+          const anahtar = `forum-topics:${category}:${sort}:${page}`;
+          const veri = await cachedPublic(anahtar, async () => {
+            let liste = await forumTopics();
+            if (category) liste = liste.filter((t) => t.category === category);
+            liste.sort((a, b) => {
+              if (Boolean(b.pinned) !== Boolean(a.pinned)) return b.pinned ? 1 : -1;
+              if (sort === 'new') return b.createdAt - a.createdAt;
+              if (sort === 'replies') return (b.postIds || []).length - (a.postIds || []).length;
+              return (b.lastReplyAt || b.createdAt) - (a.lastReplyAt || a.createdAt);
+            });
+            const total = liste.length;
+            const slice = liste.slice((page - 1) * perPage, page * perPage);
+            const authors = await forumAuthorInfo(slice.map((t) => t.author));
+            return {
+              topics: slice.map((t) => forumTopicSummary(t, authors)),
+              total, page, pages: Math.max(1, Math.ceil(total / perPage))
+            };
+          });
+          return json(veri);
+        }
         let topics = await forumTopics();
         if (category) topics = topics.filter((t) => t.category === category);
         if (q) {
@@ -2134,12 +2708,6 @@ export default {
           puanli.sort((a, b) => b.puan - a.puan);
           topics = puanli.map((x) => x.t);
         }
-        if (!q) topics.sort((a, b) => {
-          if (Boolean(b.pinned) !== Boolean(a.pinned)) return b.pinned ? 1 : -1;
-          if (sort === 'new') return b.createdAt - a.createdAt;
-          if (sort === 'replies') return (b.postIds || []).length - (a.postIds || []).length;
-          return (b.lastReplyAt || b.createdAt) - (a.lastReplyAt || a.createdAt);
-        });
         const total = topics.length;
         const slice = topics.slice((page - 1) * perPage, page * perPage);
         const authors = await forumAuthorInfo(slice.map((t) => t.author));
@@ -2258,6 +2826,9 @@ export default {
         const topicId = String(govde.topicId || '');
         const postId = String(govde.postId || '');
         const body = forumText(govde.body, 10000);
+        if (!/^[a-z0-9]{8,24}$/.test(topicId) || !/^[a-z0-9]{8,24}$/.test(postId)) {
+          return json({ error: 'Mesaj bulunamadı.' }, 404);
+        }
         if (body.length < 2) return json({ error: 'Mesaj çok kısa.' }, 400);
         const post = await getJSON(`forum:post:${topicId}:${postId}`);
         if (!post) return json({ error: 'Mesaj bulunamadı.' }, 404);
@@ -2273,6 +2844,9 @@ export default {
         if (!user) return json({ error: 'Yetkisiz' }, 401);
         const topicId = url.searchParams.get('topicId') || '';
         const postId = url.searchParams.get('postId') || '';
+        if (!/^[a-z0-9]{8,24}$/.test(topicId) || !/^[a-z0-9]{8,24}$/.test(postId)) {
+          return json({ error: 'Mesaj bulunamadı.' }, 404);
+        }
         return withLock(`forum:${topicId}`, async () => {
           const topic = await getJSON(`forum:topic:${topicId}`);
           const post = await getJSON(`forum:post:${topicId}:${postId}`);
@@ -2296,30 +2870,34 @@ export default {
         const govde = (await readJson().catch(() => null)) || {};
         const topicId = String(govde.topicId || '');
         const action = String(govde.action || '');
-        const topic = await getJSON(`forum:topic:${topicId}`);
-        if (!topic) return json({ error: 'Konu bulunamadı.' }, 404);
-        const adminActions = ['pin', 'unpin', 'lock', 'unlock'];
-        if (adminActions.includes(action) && !user.isAdmin) return json({ error: 'Yetkisiz' }, 403);
-        if (['solved', 'unsolved'].includes(action) && !user.isAdmin && topic.author !== user.username) {
-          return json({ error: 'Yetkisiz' }, 403);
+        if (!/^[a-z0-9]{8,24}$/.test(topicId)) {
+          return json({ error: 'Konu bulunamadı.' }, 404);
         }
-        if (action === 'pin') topic.pinned = true;
-        else if (action === 'unpin') topic.pinned = false;
-        else if (action === 'lock') topic.locked = true;
-        else if (action === 'unlock') topic.locked = false;
-        else if (action === 'solved') topic.solved = true;
-        else if (action === 'unsolved') topic.solved = false;
-        else return json({ error: 'Geçersiz işlem.' }, 400);
-        await putJSON(`forum:topic:${topicId}`, topic);
-        return json({ success: true });
+        return withLock(`forum:${topicId}`, async () => {
+          const topic = await getJSON(`forum:topic:${topicId}`);
+          if (!topic) return json({ error: 'Konu bulunamadı.' }, 404);
+          const adminActions = ['pin', 'unpin', 'lock', 'unlock'];
+          if (adminActions.includes(action) && !user.isAdmin) return json({ error: 'Yetkisiz' }, 403);
+          if (['solved', 'unsolved'].includes(action) && !user.isAdmin && topic.author !== user.username) {
+            return json({ error: 'Yetkisiz' }, 403);
+          }
+          if (action === 'pin') topic.pinned = true;
+          else if (action === 'unpin') topic.pinned = false;
+          else if (action === 'lock') topic.locked = true;
+          else if (action === 'unlock') topic.locked = false;
+          else if (action === 'solved') topic.solved = true;
+          else if (action === 'unsolved') topic.solved = false;
+          else return json({ error: 'Geçersiz işlem.' }, 400);
+          await putJSON(`forum:topic:${topicId}`, topic);
+          return json({ success: true });
+        });
       }
 
       // === TCHAT ===
       // Arkadaşlık: chat:friend:<kullanıcı>:<diğer>
       // Mesaj: chat:msg:<konuşmaId>:<mesajId>, medya: chat:media:<id> (base64)
       // Sesli arama WebRTC ile cihazlar arasında; sinyal mesajları buradan geçer.
-      const chatConvId = async (a, b) =>
-        (await sha256Hex([a, b].sort().join('\n'))).slice(0, 32);
+      const chatConvId = chatConvIdHesapla;
       const chatIsGroupRef = (v) =>
         typeof v === 'string' && v.startsWith('group:');
       // Hedef: kullanıcı adı ya da group:<id>. Geçersizse null.
@@ -2415,7 +2993,10 @@ export default {
       if (path === '/api/chat/search' && method === 'GET') {
         const user = await getUser(request.headers.get('Authorization'));
         if (!user) return json({ error: 'Yetkisiz' }, 401);
-        const q = (url.searchParams.get('q') || '').toLocaleLowerCase('tr-TR').trim();
+        if (await rateLimited(`chat_search:${await sha256Hex(user.username)}`, 600, 3600)) {
+          return json({ error: 'Çok hızlı arama yapıyorsun.' }, 429);
+        }
+        const q = (url.searchParams.get('q') || '').toLocaleLowerCase('tr-TR').trim().slice(0, 64);
         if (q.length < 2) return json([]);
         const keys = await listAllKeys('user:');
         const eslesen = keys.map(k => k.slice(5))
@@ -2540,7 +3121,7 @@ export default {
             await putJSON(`chat:conv:${user.username}:${c.with}`, c);
           }
         }
-        liste.sort((a, b) => b.lastAt - a.lastAt);
+        liste.sort((a, b) => (Number(b.lastAt) || 0) - (Number(a.lastAt) || 0));
         return json(liste);
       }
 
@@ -2869,6 +3450,11 @@ export default {
         if (!target || !body.trim()) {
           return json({ error: 'Mesaj boş olamaz.' }, 400);
         }
+        /* Gruptan çıkarılan üye grup mesajlarını düzenleyemez. */
+        if (chatIsGroupRef(target) &&
+            !(await chatRequireMember(user.username, target))) {
+          return json({ error: 'Bu grubun üyesi değilsin.' }, 403);
+        }
         const bulunan = await chatFindMessage(user.username, target, govde.id);
         if (!bulunan) return json({ error: 'Mesaj bulunamadı.' }, 404);
         const m = bulunan.msg;
@@ -2890,6 +3476,11 @@ export default {
         const govde = (await readJson().catch(() => null)) || {};
         const target = chatParseTarget(govde.with);
         if (!target) return json({ error: 'Kullanıcı gerekli.' }, 400);
+        /* Gruptan çıkarılan üye grup mesajlarını silemez. */
+        if (chatIsGroupRef(target) &&
+            !(await chatRequireMember(user.username, target))) {
+          return json({ error: 'Bu grubun üyesi değilsin.' }, 403);
+        }
         const bulunan = await chatFindMessage(user.username, target, govde.id);
         if (!bulunan) return json({ error: 'Mesaj bulunamadı.' }, 404);
         const m = bulunan.msg;
@@ -2942,8 +3533,10 @@ export default {
         const user = await getUser(request.headers.get('Authorization'));
         if (!user) return json({ error: 'Yetkisiz' }, 401);
         const govde = (await readJson().catch(() => null)) || {};
-        const typingWith = govde.typingWith
+        const typingRaw = govde.typingWith
           ? chatParseTarget(govde.typingWith) : null;
+        const typingWith = typingRaw && typingRaw.length <= 64
+          ? typingRaw : null;
         const onceki = await getJSON(`chat:presence:${user.username}`)
           .catch(() => null);
         // Yazım maliyeti: aynı durum 2 saniye içinde tekrar yazılmaz.
@@ -2994,8 +3587,8 @@ export default {
           presence: await chatPresenceOf(hedef) });
       }
 
-      // 404
-      return new Response('Not found', { status: 404, headers: corsHeaders });
+      // 404 — istemciler JSON beklediği için hata da JSON döner.
+      return json({ error: 'Bulunamadı.' }, 404);
     } catch (e) {
       if (e instanceof SyntaxError) {
         return json({ error: 'Geçersiz istek gövdesi.' }, 400);

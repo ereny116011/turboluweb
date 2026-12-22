@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TChat Web — Turbolu Studios</title>
+    <meta name="description" content="TChat'i tarayıcıda kullan: telefondaki TChat uygulamasından QR kod okut ya da Turbolu hesabınla giriş yap, arkadaşların ve gruplarınla mesajlaş.">
+    <meta name="color-scheme" content="dark light">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
+
+    <link rel="canonical" href="https://turboluweb.wasmer.app/tchat/">
+
+    <meta property="og:site_name" content="Turbolu">
+    <meta property="og:title" content="TChat Web — Turbolu Studios">
+    <meta property="og:description" content="TChat'i tarayıcıda kullan: QR kod okut ya da Turbolu hesabınla giriş yap, mesajlaşmaya devam et.">
+    <meta property="og:url" content="https://turboluweb.wasmer.app/tchat/">
+    <meta property="og:type" content="website">
+    <meta property="og:image" content="https://turboluweb.wasmer.app/mc/crpr.webp">
+    <meta name="theme-color" content="#080b18">
+
+    <link rel="icon" href="../mc/crpr.webp" type="image/webp">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <link rel="preload" as="font" type="font/woff2" href="../fa/webfonts/fa-solid-900.woff2" crossorigin>
+    <link rel="stylesheet" href="../fa/css/fontawesome.min.css">
+    <link rel="stylesheet" href="../fa/css/solid.min.css">
+    <link rel="stylesheet" href="../style.css?v=20">
+    <link rel="stylesheet" href="style.css?v=2">
+
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('theme');
+                var prefersLight = window.matchMedia('(prefers-color-scheme: light)').matches;
+                var mod = saved === 'light' || saved === 'dark' ? saved : (prefersLight ? 'light' : 'dark');
+                if (mod === 'light') document.documentElement.classList.add('light');
+                document.documentElement.style.colorScheme = mod;
+            } catch (e) { /* gizli mod: varsayılan koyu tema */ }
+        })();
+    </script>
+    <link rel="stylesheet" href="../site-polish.css?v=21">
+</head>
+<body class="tchat-body">
+
+    <!-- Giriş ekranı -->
+    <main id="girisEkrani" class="giris">
+        <div class="giris-kart">
+            <div class="giris-baslik">
+                <a class="brand" href="/">
+                    <img src="../mc/crpr.webp" alt="" width="28" height="28" decoding="async">
+                    <span>Turbolu Studios</span>
+                </a>
+                <button id="temaDugmesi" type="button" class="icon-btn" aria-label="Tema değiştir" title="Tema değiştir">
+                    <i class="fa-solid fa-moon" aria-hidden="true"></i>
+                </button>
+            </div>
+
+            <h1>TChat Web</h1>
+            <p class="giris-aciklama">
+                Telefonda <strong>TChat &gt; Ayarlar &gt; Web'de kullan</strong> ekranını açıp
+                buradaki QR kodu okut. Ya da Turbolu hesabınla giriş yap.
+            </p>
+
+            <div class="giris-sutunlar">
+                <section class="qr-alani" aria-label="QR kod ile giriş">
+                    <div class="qr-cerceve">
+                        <canvas id="qrTuval" width="264" height="264" role="img"
+                            aria-label="TChat uygulamasıyla okutulacak QR kod"></canvas>
+                        <div id="qrKatman" class="qr-katman" hidden>
+                            <p id="qrKatmanMetni">Kodun süresi doldu.</p>
+                            <button id="qrYeniDugme" type="button" class="btn btn-primary">
+                                <i class="fa-solid fa-rotate-right" aria-hidden="true"></i> Yeni kod al
+                            </button>
+                        </div>
+                    </div>
+                    <p id="qrDurum" class="qr-durum" aria-live="polite">Kod alınıyor…</p>
+                    <p id="qrKodMetni" class="qr-durum" hidden></p>
+                </section>
+
+                <div class="giris-ayrac" aria-hidden="true"><span>veya</span></div>
+
+                <section class="parola-alani" aria-label="Kullanıcı adı ve parola ile giriş">
+                    <form id="girisFormu">
+                        <label for="kullaniciAdi">Kullanıcı adı</label>
+                        <input id="kullaniciAdi" name="username" type="text" autocomplete="username"
+                            autocapitalize="none" spellcheck="false" required>
+                        <label for="parola">Parola</label>
+                        <input id="parola" name="password" type="password"
+                            autocomplete="current-password" required>
+                        <label class="hatirla">
+                            <input id="beniHatirla" type="checkbox">
+                            Beni hatırla (30 gün)
+                        </label>
+                        <button id="girisDugmesi" type="submit" class="btn btn-primary giris-dugmesi">
+                            Giriş yap
+                        </button>
+                        <p id="girisHata" class="giris-hata" role="alert" hidden></p>
+                    </form>
+                    <p class="giris-alt">
+                        Hesabın yok mu? <a href="../kayit.html">Turbolu hesabı oluştur</a> ·
+                        <a href="../sifremi-unuttum.html">Parolamı unuttum</a>
+                    </p>
+                </section>
+            </div>
+
+            <p class="sifreleme-notu">
+                <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                Web'de uçtan uca şifreleme yok: telefondan gönderilen şifreli mesajlar
+                burada okunamaz, web'den gönderdiğin mesajlar düz metin gider.
+                Ortak bilgisayarda işin bitince çıkış yap.
+            </p>
+        </div>
+    </main>
+
+    <!-- Sohbet ekranı -->
+    <div id="sohbetEkrani" class="sohbet" hidden>
+        <aside class="yan-panel" aria-label="Sohbet listesi">
+            <header class="yan-baslik">
+                <div class="ben">
+                    <span id="benAvatar" class="avatar" aria-hidden="true"></span>
+                    <span id="benAdi" class="ben-adi"></span>
+                </div>
+                <div class="yan-dugmeler">
+                    <button id="yeniSohbetDugmesi" type="button" class="icon-btn"
+                        aria-label="Yeni sohbet" title="Yeni sohbet">
+                        <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+                    </button>
+                    <button id="temaDugmesi2" type="button" class="icon-btn"
+                        aria-label="Tema değiştir" title="Tema değiştir">
+                        <i class="fa-solid fa-moon" aria-hidden="true"></i>
+                    </button>
+                    <button id="cikisDugmesi" type="button" class="icon-btn"
+                        aria-label="Çıkış yap" title="Çıkış yap">
+                        <i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i>
+                    </button>
+                </div>
+            </header>
+
+            <div class="arama">
+                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                <input id="listeArama" type="search" placeholder="Sohbet ara"
+                    aria-label="Sohbet ara" autocomplete="off">
+            </div>
+
+            <p id="listeDurum" class="liste-durum" aria-live="polite">Sohbetler yükleniyor…</p>
+            <nav id="sohbetListesi" class="sohbet-listesi" aria-label="Sohbetler"></nav>
+
+            <div id="arkadasPaneli" class="arkadas-paneli" hidden>
+                <div class="arkadas-baslik">
+                    <h2>Yeni sohbet</h2>
+                    <button id="arkadasKapat" type="button" class="icon-btn"
+                        aria-label="Kapat" title="Kapat">
+                        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                    </button>
+                </div>
+                <p id="arkadasDurum" class="liste-durum" aria-live="polite"></p>
+                <div id="arkadasListesi" class="sohbet-listesi"></div>
+            </div>
+        </aside>
+
+        <section class="ana-panel" aria-label="Açık sohbet">
+            <div id="sohbetSecilmedi" class="secilmedi">
+                <i class="fa-solid fa-comments" aria-hidden="true"></i>
+                <p>Soldan bir sohbet seç ya da yeni sohbet başlat.</p>
+                <p class="sifreleme-notu">
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                    Web'de uçtan uca şifreleme yok: şifreli mesajlar burada okunamaz,
+                    web'den gönderilen mesajlar düz metin gider.
+                </p>
+            </div>
+
+            <div id="sohbetAcik" class="sohbet-acik" hidden>
+                <header class="sohbet-baslik">
+                    <button id="geriDugmesi" type="button" class="icon-btn geri"
+                        aria-label="Sohbet listesine dön" title="Geri">
+                        <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+                    </button>
+                    <span id="karsiAvatar" class="avatar" aria-hidden="true"></span>
+                    <div class="karsi-bilgi">
+                        <span id="karsiAdi" class="karsi-adi"></span>
+                        <span id="karsiDurum" class="karsi-durum"></span>
+                    </div>
+                </header>
+
+                <div id="mesajlar" class="mesajlar" aria-live="polite" aria-label="Mesajlar"></div>
+                <p id="mesajDurum" class="mesaj-durum" aria-live="polite" hidden></p>
+
+                <form id="gonderFormu" class="gonder">
+                    <textarea id="mesajKutusu" rows="1" maxlength="4000"
+                        placeholder="Mesaj yaz" aria-label="Mesaj yaz"></textarea>
+                    <button id="gonderDugmesi" type="submit" class="gonder-dugmesi"
+                        aria-label="Gönder" title="Gönder">
+                        <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
+                    </button>
+                </form>
+            </div>
+        </section>
+    </div>
+
+    <noscript>
+        <p style="padding:24px;text-align:center">TChat Web için JavaScript gerekli.</p>
+    </noscript>
+
+    <script src="qr.js?v=1"></script>
+    <script src="app.js?v=2"></script>
+</body>
+</html>
