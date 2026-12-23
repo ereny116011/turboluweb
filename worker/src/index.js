@@ -337,9 +337,6 @@ export default {
     const allowedOrigins = new Set([
       'https://turboluweb.wasmer.app',
       'https://tforum.wasmer.app',
-      'http://localhost:8080', 'http://localhost:8765',
-      'http://127.0.0.1:8080', 'http://127.0.0.1:8765',
-      url.origin,
       ...String(env.OAUTH_ALLOWED_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean)
     ]);
     const corsHeaders = {
@@ -785,6 +782,7 @@ export default {
 
     function textField(value, max, { required = false } = {}) {
       if (value === undefined || value === null) return { ok: !required, value: '' };
+      if (typeof value !== 'string' && typeof value !== 'number') return { ok: false };
       const text = String(value).trim();
       if (required && !text) return { ok: false };
       if (text.length > max) return { ok: false };
@@ -804,7 +802,7 @@ export default {
     function emailError(email) {
       if (!email) return 'E-posta gerekli.';
       if (email.length > 254) return 'E-posta adresi çok uzun.';
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'Geçerli bir e-posta adresi gir.';
+      if (!/^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/.test(email)) return 'Geçerli bir e-posta adresi gir.';
       return null;
     }
 
@@ -981,7 +979,9 @@ export default {
         const email = String(body.email || '').trim().toLowerCase();
         const platform = body.platform;
         if (!username || !password || !email) return json({ error: 'Kullanıcı adı, parola ve e-posta gerekli' }, 400);
-        const adHatasi = usernameError(username);
+        const adHatasi = usernameError(username) ||
+          (['admin','administrator','turbolu','turbolumc','destek','support','moderator','mod','sistem','system','root']
+            .includes(username.toLocaleLowerCase('tr-TR')) ? 'Bu kullanıcı adı kullanılamaz' : null);
         if (adHatasi) return json({ error: adHatasi }, 400);
         const sifreHatasi = passwordError(password);
         if (sifreHatasi) return json({ error: sifreHatasi }, 400);
@@ -1046,7 +1046,7 @@ export default {
         // Kullanıcı adının kayıtlı olup olmadığını ele vermemek için iki hata
         // durumu da aynı mesajı ve durum kodunu döndürür; kayıt yokken de
         // sahte bir doğrulama çalıştırılarak zamanlama farkı kapatılır.
-        const DUMMY_HASH = '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16:' + '0'.repeat(64);
+        const DUMMY_HASH = 'v2:600000:1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16:' + '0'.repeat(64);
         const gecerli = await verifyPassword(password, user ? user.password : DUMMY_HASH) && Boolean(user);
         if (!gecerli) {
           await env.MC_DB.put(failKey, String(failCount + 1), { expirationTtl: 900 });
@@ -1902,7 +1902,7 @@ export default {
 
         // Hesap yoksa da AYNI cevabı dön. Aksi hâlde biri tek tek e-posta
         // deneyerek hangi adreslerin sitede kayıtlı olduğunu öğrenebilir.
-        if (!user) {
+        if (!user || (user.passwordSet === false && !user.emailVerified)) {
           return json({ success: true, message: 'Eğer bu e-posta kayıtlıysa sıfırlama linki gönderildi.' });
         }
 
@@ -2651,10 +2651,12 @@ export default {
       }
 
       if (path === '/api/forum/topics' && method === 'GET') {
-        const category = url.searchParams.get('category') || '';
+        const categoryRaw = url.searchParams.get('category') || '';
+        const category = ['duyurular','soru-cevap','minecraft','teknoloji','oneriler'].includes(categoryRaw) ? categoryRaw : '';
         const q = (url.searchParams.get('q') || '').toLocaleLowerCase('tr-TR').trim().slice(0, 100);
-        const sort = url.searchParams.get('sort') || 'hot';
-        const page = Math.max(1, Math.trunc(Number(url.searchParams.get('page')) || 1));
+        const sortRaw = url.searchParams.get('sort') || 'hot';
+        const sort = ['hot','new','replies'].includes(sortRaw) ? sortRaw : 'hot';
+        const page = Math.min(1000, Math.max(1, Math.trunc(Number(url.searchParams.get('page')) || 1)));
         const perPage = 20;
         /* Arama her konunun mesajlarını okur; ucuz isteklerle KV
            taratılamasın diye hız sınırı var. Aramasız liste kısa
@@ -2802,6 +2804,7 @@ export default {
       if (path === '/api/forum/like' && method === 'POST') {
         const user = await getUser(request.headers.get('Authorization'));
         if (!user) return json({ error: 'Beğenmek için giriş yapmalısın.' }, 401);
+        if (await rateLimited(`forum_like:${await sha256Hex(user.username)}`, 120, 3600)) return json({ error: 'Çok hızlısın, biraz bekle.' }, 429);
         const govde = (await readJson().catch(() => null)) || {};
         const topicId = String(govde.topicId || '');
         const postId = String(govde.postId || '');
@@ -2833,6 +2836,8 @@ export default {
         const post = await getJSON(`forum:post:${topicId}:${postId}`);
         if (!post) return json({ error: 'Mesaj bulunamadı.' }, 404);
         if (post.author !== user.username && !user.isAdmin) return json({ error: 'Yetkisiz' }, 403);
+        const konuKilit = await getJSON(`forum:topic:${topicId}`);
+        if (konuKilit && konuKilit.locked && !user.isAdmin) return json({ error: 'Konu kilitli.' }, 403);
         post.body = body;
         post.editedAt = Date.now();
         await putJSON(`forum:post:${topicId}:${postId}`, post);
@@ -2852,6 +2857,7 @@ export default {
           const post = await getJSON(`forum:post:${topicId}:${postId}`);
           if (!topic || !post) return json({ error: 'Mesaj bulunamadı.' }, 404);
           if (post.author !== user.username && !user.isAdmin) return json({ error: 'Yetkisiz' }, 403);
+          if ((topic.postIds || [])[0] === postId && !user.isAdmin) return json({ error: 'Konunun tamamını yalnızca yönetici silebilir.' }, 403);
           if ((topic.postIds || [])[0] === postId) {
             for (const pid of topic.postIds || []) await deleteKey(`forum:post:${topicId}:${pid}`);
             await deleteKey(`forum:topic:${topicId}`);
@@ -2917,13 +2923,13 @@ export default {
         return g && Array.isArray(g.members) && g.members.includes(me)
           ? g : null;
       }
-      const chatPresenceOf = async (name) => {
+      const chatPresenceOf = async (name, viewer) => {
         const pr = await getJSON(`chat:presence:${name}`).catch(() => null);
         const at = Number(pr && pr.at) || 0;
         return {
           online: at > 0 && Date.now() - at < 20000,
           lastSeen: at,
-          typingWith: (pr && pr.typingWith) || null
+          typingWith: (pr && viewer && pr.typingWith === viewer) ? viewer : null
         };
       };
       const chatProfileOf = async (name) => {
@@ -3032,7 +3038,7 @@ export default {
           if (!rec) continue;
           const u = await getJSON(`user:${other}`);
           const profil = await chatProfileOf(other);
-          const bilgi = { username: other, icon: (u && u.icon) || '', isAdmin: Boolean(u && u.isAdmin), since: rec.since || null, status: profil.status, photo: profil.photo, presence: await chatPresenceOf(other) };
+          const bilgi = { username: other, icon: (u && u.icon) || '', isAdmin: Boolean(u && u.isAdmin), since: rec.since || null, status: profil.status, photo: profil.photo, presence: await chatPresenceOf(other, user.username) };
           if (rec.status === 'accepted') arkadaslar.push(bilgi);
           else if (rec.status === 'pending_in') gelen.push(bilgi);
           else if (rec.status === 'pending_out') giden.push(bilgi);
@@ -3110,7 +3116,7 @@ export default {
           liste.push({ ...c, icon: (u && u.icon) || '',
             isAdmin: Boolean(u && u.isAdmin),
             status: profil.status, photo: profil.photo,
-            presence: await chatPresenceOf(c.with) });
+            presence: await chatPresenceOf(c.with, user.username) });
         }
         // Uygulama açıkken yoklama yapılır; gelen mesajlar teslim edilmiş sayılır.
         const simdi = Date.now();
@@ -3165,7 +3171,7 @@ export default {
             messages: mesajlar.slice(-200),
             peerDeliveredAt: Number(karsi && karsi.deliveredAt) || 0,
             peerReadAt: Number(karsi && karsi.readAt) || 0,
-            presence: grupMu ? null : await chatPresenceOf(other),
+            presence: grupMu ? null : await chatPresenceOf(other, user.username),
             profile: grupMu ? null : await chatProfileOf(other),
             group: grupMu ? { id: grup.id, name: grup.name,
               owner: grup.owner, members: grup.members } : null
@@ -3226,6 +3232,15 @@ export default {
                'audio/x-wav', 'audio/ogg', 'audio/webm', 'audio/mpeg'];
         if (!izinli.includes(mime)) return json({ error: 'Desteklenmeyen dosya türü.' }, 400);
         if (!data || data.length > 8000000) return json({ error: 'Dosya çok büyük (en fazla ~6 MB).' }, 413);
+        if (!/^[A-Za-z0-9+/=\s]+$/.test(data)) return json({ error: 'Geçersiz dosya verisi.' }, 400);
+        const bas = data.slice(0, 16);
+        const sihirli = { 'image/jpeg': ['/9j/'], 'image/png': ['iVBORw0KGgo'], 'image/gif': ['R0lGOD'],
+          'image/webp': ['UklGR'], 'video/mp4': null, 'video/quicktime': null, 'video/webm': ['GkXf'],
+          'audio/ogg': ['T2dn'], 'audio/webm': ['GkXf'], 'audio/mpeg': ['SUQz','//u','/v/'],
+          'audio/wav': ['UklGR'], 'audio/x-wav': ['UklGR'] }[mime];
+        if (sihirli && !sihirli.some((x) => bas.startsWith(x))) {
+          return json({ error: 'Dosya içeriği türüyle uyuşmuyor.' }, 400);
+        }
         if (!other) return json({ error: 'Kullanıcı gerekli.' }, 400);
         if (chatIsGroupRef(other)) {
           if (!(await chatRequireMember(user.username, other))) {
@@ -3533,6 +3548,7 @@ export default {
         const user = await getUser(request.headers.get('Authorization'));
         if (!user) return json({ error: 'Yetkisiz' }, 401);
         const govde = (await readJson().catch(() => null)) || {};
+        if (await rateLimited(`presence:${await sha256Hex(user.username)}`, 1800, 3600)) return json({ error: 'Çok hızlısın.' }, 429);
         const typingRaw = govde.typingWith
           ? chatParseTarget(govde.typingWith) : null;
         const typingWith = typingRaw && typingRaw.length <= 64
@@ -3584,7 +3600,7 @@ export default {
           user.username;
         const profil = await chatProfileOf(hedef);
         return json({ username: hedef, ...profil,
-          presence: await chatPresenceOf(hedef) });
+          presence: await chatPresenceOf(hedef, user.username) });
       }
 
       // 404 — istemciler JSON beklediği için hata da JSON döner.

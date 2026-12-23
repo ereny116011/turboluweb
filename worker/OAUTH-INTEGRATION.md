@@ -16,7 +16,7 @@ mevcut Worker dosyasına küçük bir ekleme yapılır.
 ## Uç sözleşmesi
 
 Tüm yollar API köküne görelidir:
-`https://shrill-salad-a498.ereny116011.workers.dev`
+`https://<api-adresi>`
 
 ### 1. `GET /api/auth/oauth/providers`
 
@@ -41,7 +41,7 @@ olan sağlayıcıların düğmesini etkin bırakır.
   kullanıcıyı sağlayıcının yetkilendirme ekranına `302` ile yönlendirir.
 - `redirect_uri` yalnızca izin listesindeki origin'lerden biri olabilir:
   - `https://turboluweb.wasmer.app`
-  - `https://shrill-salad-a498.ereny116011.workers.dev` (test)
+  - `https://<api-adresi>` (test)
   - `http://localhost:8080`, `http://localhost:8765` (yerel geliştirme)
   - `http://127.0.0.1:{rastgele port}` (TurboluApp PC'nin tek kullanımlık
     yerel dinleyicisi; yalnızca geri döngü adresleri kabul edilir)
@@ -173,10 +173,10 @@ eklenmeli; repoya yazılmamalıdır. `wrangler secret put` de kullanılabilir.
 
 | Değişken | Açıklama |
 | --- | --- |
-| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth App |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google Cloud OAuth istemcisi |
-| `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | Microsoft Entra uygulaması |
-| `XBOX_CLIENT_ID`, `XBOX_CLIENT_SECRET` | Xbox için ayrı Microsoft Entra uygulaması (isteğe bağlı) |
+| `GITHUB_CLIENT_ID`, `<gizli-değer>` | GitHub OAuth App |
+| `GOOGLE_CLIENT_ID`, `<gizli-değer>` | Google Cloud OAuth istemcisi |
+| `MICROSOFT_CLIENT_ID`, `<gizli-değer>` | Microsoft Entra uygulaması |
+| `XBOX_CLIENT_ID`, `<gizli-değer>` | Xbox için ayrı Microsoft Entra uygulaması (isteğe bağlı) |
 | `OAUTH_ALLOWED_ORIGINS` | Virgülle ayrılmış ek izinli origin listesi (isteğe bağlı) |
 | `OAUTH_DEFAULT_REDIRECT` | Hata durumunda dönülecek yedek adres (isteğe bağlı) |
 | `ADMIN_GOOGLE_EMAIL` | Yönetici yetkisi verilecek Google hesabı. Yalnızca Google'ın doğruladığı e-posta ile giriş yapıldığında `isAdmin` açılır; istemci girdisi kullanılmaz |
@@ -190,7 +190,7 @@ ayrı olmalıdır.
 Tüm sağlayıcılarda callback (redirect) adresi:
 
 ```
-https://shrill-salad-a498.ereny116011.workers.dev/api/auth/oauth/{provider}/callback
+https://<api-adresi>/api/auth/oauth/{provider}/callback
 ```
 
 Yerel test için ayrıca:
@@ -213,7 +213,7 @@ http://localhost:8765/api/auth/oauth/{provider}/callback
 1. Google Cloud Console → APIs & Services → Credentials → OAuth client ID.
 2. Tür: Web application.
 3. Authorized JavaScript origins: `https://turboluweb.wasmer.app`,
-   `https://shrill-salad-a498.ereny116011.workers.dev`.
+   `https://<api-adresi>`.
 4. Authorized redirect URI: Google callback adresi.
 5. Kapsam: `openid email profile`.
 6. OAuth consent screen yayınlanmalı; aksi halde yalnızca test kullanıcıları

@@ -72,7 +72,7 @@ GitHub Actions için depo sırları:
 | Sır | Değer |
 | --- | --- |
 | `WIN_CSC_LINK` | `.pfx` dosyasının base64'ü (`[IO.File]::ReadAllBytes(...)` + `[Convert]::ToBase64String`) |
-| `WIN_CSC_KEY_PASSWORD` | Sertifika parolası |
+| `<gizli-değer>` | Sertifika parolası |
 
 Base64 üretmek için:
 
@@ -90,10 +90,10 @@ iş akışı bunu otomatik yapar.
 | --- | --- |
 | `APPLE_SIGNING_IDENTITY` | Developer ID Application sertifikasının adı |
 | `APPLE_ID` | Apple hesabının e-postası |
-| `APPLE_APP_SPECIFIC_PASSWORD` | appleid.apple.com üzerinden üretilen uygulamaya özel parola |
+| `<gizli-değer>` | appleid.apple.com üzerinden üretilen uygulamaya özel parola |
 | `APPLE_TEAM_ID` | Apple Developer Team ID |
 
-`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` ve `APPLE_TEAM_ID` birlikte verildiğinde
+`APPLE_ID`, `<gizli-değer>` ve `APPLE_TEAM_ID` birlikte verildiğinde
 Tauri paketi `notarytool` ile noter onayına gönderir. Bu değerler yoksa noter
 onayı atlanır ve paket imzasız/onaysız kalır.
 

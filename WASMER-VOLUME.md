@@ -19,7 +19,7 @@ Aynı şekilde TurboluApp PC kurulum dosyası da siteden sunuluyor:
 | `TurboluApp-Setup-1.0.1.exe` (2,3 MB) | Repoda (`desktop/download/`) | Repoda kalıyor |
 
 Volume tek bir bölgeye sabitlenmiş uygulamalarda çalışır. Canlı site
-`fr-roub1` bölgesinden sunulduğu için uygulama bu bölgeye sabitlenmiş olmalı
+tek bölgenden sunulduğu için uygulama bu bölgeye sabitlenmiş olmalı
 (`app.yaml` kökte ve `main` dalında).
 
 ## Adımlar
@@ -33,7 +33,7 @@ Wasmer Storage → **Add volume**:
 | Ad | `tikla-apk` |
 | Mount path | `/opt/static_app/tikla/apk` |
 | Boyut | `2 GB` |
-| Bölge | `fr-roub1` |
+| Bölge | <bölge> |
 
 Mount path kesin olarak `/opt/static_app/tikla/apk` olmalıdır — Wasmer
 Support, site dosyalarının `/opt/static_app` altında sunulduğunu doğruladı.
@@ -97,7 +97,7 @@ depodan kaldır — 26 MB'lık ikiliyi repoda tutmaya gerek kalmaz.
 
 - Volume bağlandığında `tikla/apk` dizinini **gölgeler**. Dosyaları volume'a
   yüklemeden bağlama; aksi halde indirme bağlantıları 404 döner.
-- Volume tek bölgede çalışır. Uygulama `fr-roub1` dışına taşınırsa APK'ya
+- Volume tek bölgede çalışır. Uygulama <bölge> dışına taşınırsa APK'ya
   erişim bozulur.
 - Volume'a yüklenen dosyalar depoya yansımaz; `tikla/apk/yukle-apk.sh` betiği
   repodaki dosyaları okur, yani volume'a yüklemeden önce APK'nın depoda

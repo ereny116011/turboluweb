@@ -3,6 +3,7 @@
 <head>
     <script>if (window.top !== window.self) { try { window.top.location = window.self.location.href; } catch (e) { document.documentElement.style.display = 'none'; } }</script>
     <meta charset="UTF-8">
+    <meta name="referrer" content="no-referrer">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Şifre Sıfırla - TurboluMC</title>
     <meta name="description" content="TurboluMC hesabın için yeni parola belirle.">
@@ -272,6 +273,7 @@
     <script>
         const API = 'https://turbolu-api.vercel.app';
         const token = new URLSearchParams(window.location.search).get('token');
+        try { history.replaceState(null, '', window.location.pathname); } catch (_) {}
 
         const card = document.getElementById('card');
         const form = document.getElementById('resetForm');

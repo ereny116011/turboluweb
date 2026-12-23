@@ -16,13 +16,13 @@
         sessionStorage.removeItem('token');
       } else {
         sessionStorage.setItem('token', yeniToken);
-        tokenTemizle();
+        localStorage.removeItem('token');
       }
     } catch (_) { /* yoksay */ }
   };
   const tokenTemizle = () => {
     try {
-      tokenTemizle();
+      localStorage.removeItem('token');
       sessionStorage.removeItem('token');
     } catch (_) { /* yoksay */ }
   };

@@ -7,7 +7,7 @@ Plan: girişler Cloudflare'da kalır; mesajlar ve veri Supabase Postgres'te
 API kodu aynen Worker kodudur; yalnızca `env.MC_DB` (KV arayüzü) Supabase
 PostgREST üzerine yazılmış katmanla karşılanır
 (`../vercel/api/_supabase-kv.js`). Vercel girişi, `SUPABASE_URL` ve
-`SUPABASE_SERVICE_KEY` tanımlıysa Supabase'i, değilse yedek olarak
+`<gizli-değer>` tanımlıysa Supabase'i, değilse yedek olarak
 Upstash'i kullanır.
 
 ## Kurulum
@@ -19,11 +19,11 @@ Upstash'i kullanır.
    politika yok; tabloya yalnızca service_role anahtarı erişir.
 3. **Anahtarlar**: Panelde Settings → API bölümünden şunları al:
    - Project URL → `SUPABASE_URL`
-   - `service_role` anahtarı → `SUPABASE_SERVICE_KEY`
+   - `service_role` anahtarı → `<gizli-değer>`
      (anon anahtarı değil; service_role yalnızca sunucuda durur,
      istemciye ve repoya asla girmez.)
 4. **Vercel ortam değişkenleri**: `turbolu-api` projesine
-   `SUPABASE_URL` ve `SUPABASE_SERVICE_KEY` ekle, yeniden deploy et.
+   `SUPABASE_URL` ve `<gizli-değer>` ekle, yeniden deploy et.
    Diğer değişkenler (OAuth, e-posta vb.) `../vercel/README.md` içinde
    listelidir; girişler Cloudflare'da kaldığı sürece OAuth anahtarları
    Vercel'de gerekmeyebilir.

@@ -248,10 +248,18 @@
                 return (bayt / 1048576).toFixed(1).replace('.0', '') + ' MB';
             }
 
+            function guvenliUrl(u) {
+                try {
+                    var x = new URL(u, window.location.href);
+                    if (x.protocol !== 'https:' && x.origin !== window.location.origin) return null;
+                    return x.href;
+                } catch (e) { return null; }
+            }
             function bagla(anahtar, hedef) {
                 var dugmeler = document.querySelectorAll('[data-href="' + anahtar + '"]');
                 var varlik = hedef;
-                if (!varlik) return;
+                if (!varlik || !guvenliUrl(varlik.url)) return;
+                varlik = { url: guvenliUrl(varlik.url), boyut: varlik.boyut };
                 dugmeler.forEach(function (d) {
                     d.href = varlik.url;
                     d.removeAttribute('aria-disabled');
@@ -290,8 +298,8 @@
                 var anaDugme = document.getElementById('downloadMain');
                 var anaMetin = document.getElementById('downloadMainText');
                 var not = document.getElementById('downloadNote');
-                if (secili && anaDugme && anaMetin) {
-                    anaDugme.href = secili.url;
+                if (secili && guvenliUrl(secili.url) && anaDugme && anaMetin) {
+                    anaDugme.href = guvenliUrl(secili.url);
                     anaMetin.textContent = (isWindows ? 'Windows' : isMac ? 'macOS' : 'Linux') + ' kurulum dosyasını indir';
                     if (not) {
                         not.textContent = 'Sürüm ' + (v.surum || '').replace('desktop-v', '') +
@@ -306,7 +314,7 @@
                     if (cift[1]) return;
                     var d = document.querySelector('[data-os="' + cift[0] + '"] .platform-btn');
                     if (!d) return;
-                    d.href = v.sayfa || 'https://github.com/ereny116011-cloud/turboluweb/releases';
+                    d.href = guvenliUrl(v.sayfa) || 'https://github.com/ereny116011/turboluweb/releases';
                     d.classList.add('is-disabled');
                     d.setAttribute('aria-disabled', 'true');
                 });

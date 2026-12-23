@@ -14,14 +14,14 @@ Upstash Redis üzerinde çalışan hâli. Kod aynen kullanılır; yalnızca
 3. **Ortam değişkenleri** (Vercel proje ayarları → Environment Variables).
    Değerler Cloudflare secret'larıyla aynı olacak:
    - `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`
-   - `ADMIN_PASSWORD`, `ADMIN_GOOGLE_EMAIL`
-   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
-   - `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`
-   - `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`
-   - `XBOX_CLIENT_ID`, `XBOX_CLIENT_SECRET`
-   - `RESEND_API_KEY`, `RESEND_FROM` (varsa)
-   - `OPENMAIL_API_KEY`, `OPENMAIL_INBOX_ID`
-   - `MAIL_WEBHOOK_URL`, `MAIL_WEBHOOK_SECRET` (varsa)
+   - `<gizli-değer>`, `ADMIN_GOOGLE_EMAIL`
+   - `GOOGLE_CLIENT_ID`, `<gizli-değer>`
+   - `GITHUB_CLIENT_ID`, `<gizli-değer>`
+   - `MICROSOFT_CLIENT_ID`, `<gizli-değer>`
+   - `XBOX_CLIENT_ID`, `<gizli-değer>`
+   - `<gizli-değer>`, `RESEND_FROM` (varsa)
+   - `<gizli-değer>`, `OPENMAIL_INBOX_ID`
+   - `MAIL_WEBHOOK_URL`, `<gizli-değer>` (varsa)
    - `OAUTH_ALLOWED_ORIGINS` (ör. `https://tforum.wasmer.app`)
    - `OAUTH_DEFAULT_REDIRECT` (varsa)
 4. **Veri taşıma**: kısa bakım penceresinde
