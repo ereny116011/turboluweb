@@ -1,7 +1,10 @@
-/* TChat Web — sade sohbet arayüzü. Renkler portalın değişkenlerinden gelir. */
+/* TChat Web — portalın diliyle aynı: üst çubuk ve menü ../style.css'ten,
+   renk/font/kart dili oradan gelir; burada yalnızca sohbet düzeni var. */
 
 .tchat-body {
   min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
 }
 
 [hidden] {
@@ -11,10 +14,10 @@
 /* ---------- Giriş ---------- */
 
 .giris {
-  min-height: 100dvh;
+  flex: 1;
   display: grid;
   place-items: center;
-  padding: 24px 16px;
+  padding: 40px 24px 56px;
 }
 
 .giris-kart {
@@ -22,20 +25,21 @@
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 28px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  padding: 32px;
 }
 
-.giris-baslik {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 20px;
+.light .giris-kart {
+  box-shadow: inset 0 1px 0 #fff;
+}
+
+.giris-kart .eyebrow {
+  margin-bottom: 16px;
 }
 
 .giris-kart h1 {
-  font-size: 28px;
-  margin-bottom: 8px;
+  font-size: clamp(1.7rem, 3.4vw, 2.1rem);
+  margin-bottom: 10px;
 }
 
 .giris-aciklama {
@@ -94,6 +98,7 @@
 }
 
 .giris-ayrac {
+  position: relative;
   align-self: stretch;
   display: flex;
   align-items: center;
@@ -102,8 +107,19 @@
   font-size: 13px;
 }
 
+.giris-ayrac::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  border-left: 1px solid var(--border);
+}
+
 .giris-ayrac span {
+  position: relative;
   padding: 6px 0;
+  background: var(--surface);
 }
 
 .parola-alani label {
@@ -119,7 +135,7 @@
   padding: 10px 12px;
   margin-bottom: 14px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--surface-2);
   color: var(--text);
   font: inherit;
@@ -168,10 +184,11 @@
 
 .sifreleme-notu {
   margin-top: 24px;
-  padding: 12px 14px;
-  border: 1px solid var(--accent-border);
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--accent);
   border-radius: var(--radius);
-  background: var(--accent-soft);
+  background: var(--surface-2);
   color: var(--text-muted);
   font-size: 14px;
   line-height: 1.55;
@@ -185,10 +202,15 @@
 /* ---------- Sohbet düzeni ---------- */
 
 .sohbet {
-  height: 100dvh;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: var(--wrap);
+  margin-inline: auto;
   display: grid;
   grid-template-columns: 340px 1fr;
   background: var(--surface);
+  border-inline: 1px solid var(--border);
 }
 
 .yan-panel {
@@ -257,7 +279,7 @@
   margin: 12px 14px 4px;
   padding: 8px 12px;
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 10px;
   background: var(--surface-2);
   color: var(--text-dim);
 }
@@ -439,8 +461,16 @@
 }
 
 .secilmedi > .fa-comments {
-  font-size: 44px;
+  width: 56px;
+  height: 56px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
   color: var(--text-dim);
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
 }
 
 .secilmedi .sifreleme-notu {
@@ -521,7 +551,7 @@
 .balon {
   max-width: min(68%, 560px);
   padding: 8px 12px 6px;
-  border-radius: 14px;
+  border-radius: var(--radius);
   border-bottom-left-radius: 4px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -531,7 +561,7 @@
 }
 
 .balon-satiri.benim .balon {
-  border-bottom-left-radius: 14px;
+  border-bottom-left-radius: var(--radius);
   border-bottom-right-radius: 4px;
   background: var(--accent-soft);
   border-color: var(--accent-border);
@@ -632,7 +662,7 @@
   max-height: 140px;
   padding: 11px 14px;
   border: 1px solid var(--border-strong);
-  border-radius: 20px;
+  border-radius: 10px;
   background: var(--surface-2);
   color: var(--text);
   font: inherit;
@@ -650,7 +680,7 @@
   width: 44px;
   height: 44px;
   border: 0;
-  border-radius: 50%;
+  border-radius: 10px;
   background: var(--accent);
   color: var(--on-accent);
   font-size: 17px;
@@ -683,18 +713,36 @@
     width: min(360px, 100%);
   }
 
+  .giris {
+    padding: 24px 16px 40px;
+  }
+
   .giris-ayrac {
     width: 100%;
   }
 
+  .giris-ayrac::before {
+    top: 50%;
+    bottom: auto;
+    left: 0;
+    right: 0;
+    border-left: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .giris-ayrac span {
+    padding: 0 10px;
+  }
+
   .giris-kart {
-    padding: 22px 18px;
+    padding: 24px 20px;
   }
 }
 
 @media (max-width: 760px) {
   .sohbet {
     grid-template-columns: 1fr;
+    border-inline: 0;
   }
 
   .yan-panel {

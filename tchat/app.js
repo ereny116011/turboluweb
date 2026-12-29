@@ -71,7 +71,7 @@
 
   function temaSimgeleriniGuncelle() {
     var acik = document.documentElement.classList.contains('light');
-    ['temaDugmesi', 'temaDugmesi2'].forEach(function (id) {
+    ['temaDugmesi'].forEach(function (id) {
       var dugme = el(id);
       if (!dugme) return;
       dugme.innerHTML = '<i class="fa-solid ' + (acik ? 'fa-sun' : 'fa-moon') +
@@ -843,7 +843,6 @@
   function baslangic() {
     temaSimgeleriniGuncelle();
     el('temaDugmesi').addEventListener('click', temaDegistir);
-    el('temaDugmesi2').addEventListener('click', temaDegistir);
     el('qrYeniDugme').addEventListener('click', qrBaslat);
     el('girisFormu').addEventListener('submit', parolaIleGiris);
     el('cikisDugmesi').addEventListener('click', cikisYap);

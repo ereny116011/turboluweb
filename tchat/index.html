@@ -22,13 +22,13 @@
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Pixelify+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 
     <link rel="preload" as="font" type="font/woff2" href="../fa/webfonts/fa-solid-900.woff2" crossorigin>
     <link rel="stylesheet" href="../fa/css/fontawesome.min.css">
     <link rel="stylesheet" href="../fa/css/solid.min.css">
     <link rel="stylesheet" href="../style.css?v=20">
-    <link rel="stylesheet" href="style.css?v=2">
+    <link rel="stylesheet" href="style.css?v=3">
 
     <script>
         (function () {
@@ -45,19 +45,32 @@
 </head>
 <body class="tchat-body">
 
+    <header class="site-header">
+        <div class="wrap header-inner">
+            <a class="brand" href="/">
+                <img src="../mc/crpr.webp" alt="" width="28" height="28" fetchpriority="high" decoding="async">
+                <span>Turbolu Studios</span>
+            </a>
+
+            <nav class="site-nav" aria-label="Ana menü">
+                <a href="/"><i class="fa-solid fa-house" aria-hidden="true"></i>Ana Sayfa</a>
+                <a href="/mc/"><i class="fa-solid fa-cube" aria-hidden="true"></i>Java</a>
+                <a href="/bedrock/"><i class="fa-solid fa-layer-group" aria-hidden="true"></i>Bedrock</a>
+                <a href="/tchat/" aria-current="page"><i class="fa-solid fa-comment-dots" aria-hidden="true"></i>TChat</a>
+                <a href="https://tforum.wasmer.app/" target="_blank" rel="noopener"><i class="fa-solid fa-comments" aria-hidden="true"></i>TFORUM</a>
+                <a href="/destek/"><i class="fa-solid fa-circle-question" aria-hidden="true"></i>Destek</a>
+            </nav>
+
+            <button id="temaDugmesi" type="button" class="icon-btn" aria-label="Tema değiştir" title="Tema değiştir">
+                <i class="fa-solid fa-moon" aria-hidden="true"></i>
+            </button>
+        </div>
+    </header>
+
     <!-- Giriş ekranı -->
     <main id="girisEkrani" class="giris">
         <div class="giris-kart">
-            <div class="giris-baslik">
-                <a class="brand" href="/">
-                    <img src="../mc/crpr.webp" alt="" width="28" height="28" decoding="async">
-                    <span>Turbolu Studios</span>
-                </a>
-                <button id="temaDugmesi" type="button" class="icon-btn" aria-label="Tema değiştir" title="Tema değiştir">
-                    <i class="fa-solid fa-moon" aria-hidden="true"></i>
-                </button>
-            </div>
-
+            <p class="eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>Turbolu hesabınla mesajlaş</p>
             <h1>TChat Web</h1>
             <p class="giris-aciklama">
                 Telefonda <strong>TChat &gt; Ayarlar &gt; Web'de kullan</strong> ekranını açıp
@@ -127,10 +140,6 @@
                     <button id="yeniSohbetDugmesi" type="button" class="icon-btn"
                         aria-label="Yeni sohbet" title="Yeni sohbet">
                         <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
-                    </button>
-                    <button id="temaDugmesi2" type="button" class="icon-btn"
-                        aria-label="Tema değiştir" title="Tema değiştir">
-                        <i class="fa-solid fa-moon" aria-hidden="true"></i>
                     </button>
                     <button id="cikisDugmesi" type="button" class="icon-btn"
                         aria-label="Çıkış yap" title="Çıkış yap">
@@ -205,6 +214,6 @@
     </noscript>
 
     <script src="qr.js?v=1"></script>
-    <script src="app.js?v=2"></script>
+    <script src="app.js?v=3"></script>
 </body>
 </html>
