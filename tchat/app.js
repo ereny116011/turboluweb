@@ -234,11 +234,11 @@
         zamanlayiciEkle(qrZamanlayicilari, setInterval(qrYokla, 2000));
       })
       .catch(function (hata) {
-        /* Uç henüz yayında değilse ya da sunucu cevap vermiyorsa parola
-           girişi çalışmaya devam eder; yoklama sürdürülmez. */
+        /* QR alınamazsa yukarıdaki hesap girişi çalışmaya devam eder;
+           yoklama sürdürülmez. */
         qrKatmaniGoster('QR ile giriş şu an kullanılamıyor.', 'Tekrar dene');
         qrDurumYaz((hata && hata.message) ||
-          'QR kodu alınamadı; kullanıcı adı ve parolanla giriş yapabilirsin.');
+          'QR kodu alınamadı; yukarıdan Turbolu hesabınla giriş yapabilirsin.');
       });
   }
 
@@ -275,39 +275,6 @@
         }
       })
       .catch(function () { /* geçici ağ hatasında yoklamaya devam */ });
-  }
-
-  function parolaIleGiris(olay) {
-    olay.preventDefault();
-    var kullaniciAdi = el('kullaniciAdi').value.trim();
-    var parola = el('parola').value;
-    var hatirla = el('beniHatirla').checked;
-    var dugme = el('girisDugmesi');
-    var hataAlani = el('girisHata');
-    hataAlani.hidden = true;
-    if (!kullaniciAdi || !parola) return;
-    dugme.disabled = true;
-    dugme.textContent = 'Giriş yapılıyor…';
-    apiIstek('/api/login', {
-      method: 'POST',
-      oturumsuz: true,
-      body: { username: kullaniciAdi, password: parola, remember: hatirla }
-    }).then(function (veri) {
-      if (!veri || !veri.token) throw new Error('Giriş tamamlanamadı.');
-      var bilgi = {};
-      Object.keys(veri).forEach(function (anahtar) {
-        if (anahtar !== 'token') bilgi[anahtar] = veri[anahtar];
-      });
-      el('parola').value = '';
-      oturumKaydet(String(veri.token), bilgi, hatirla);
-      sohbetEkraniniGoster();
-    }).catch(function (hata) {
-      hataAlani.textContent = (hata && hata.message) || 'Giriş yapılamadı.';
-      hataAlani.hidden = false;
-    }).then(function () {
-      dugme.disabled = false;
-      dugme.textContent = 'Giriş yap';
-    });
   }
 
   function girisEkraniniGoster(uyari) {
@@ -844,7 +811,6 @@
     temaSimgeleriniGuncelle();
     el('temaDugmesi').addEventListener('click', temaDegistir);
     el('qrYeniDugme').addEventListener('click', qrBaslat);
-    el('girisFormu').addEventListener('submit', parolaIleGiris);
     el('cikisDugmesi').addEventListener('click', cikisYap);
     el('yeniSohbetDugmesi').addEventListener('click', arkadasPaneliniAc);
     el('arkadasKapat').addEventListener('click', function () {

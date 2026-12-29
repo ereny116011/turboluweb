@@ -28,7 +28,7 @@
     <link rel="stylesheet" href="../fa/css/fontawesome.min.css">
     <link rel="stylesheet" href="../fa/css/solid.min.css">
     <link rel="stylesheet" href="../style.css?v=20">
-    <link rel="stylesheet" href="style.css?v=4">
+    <link rel="stylesheet" href="style.css?v=5">
 
     <script>
         (function () {
@@ -67,11 +67,10 @@
             <h1>TChat Web</h1>
             <p class="giris-aciklama">
                 Telefonda <strong>TChat &gt; Ayarlar &gt; Web'de kullan</strong> ekranını açıp
-                buradaki QR kodu okut. Ya da Turbolu hesabınla giriş yap.
+                buradaki QR kodu okut. Ya da yukarıdan Turbolu hesabınla giriş yap / kaydol.
             </p>
 
-            <div class="giris-sutunlar">
-                <section class="qr-alani" aria-label="QR kod ile giriş">
+            <section class="qr-alani" aria-label="QR kod ile giriş">
                     <div class="qr-cerceve">
                         <canvas id="qrTuval" width="264" height="264" role="img"
                             aria-label="TChat uygulamasıyla okutulacak QR kod"></canvas>
@@ -84,33 +83,9 @@
                     </div>
                     <p id="qrDurum" class="qr-durum" aria-live="polite">Kod alınıyor…</p>
                     <p id="qrKodMetni" class="qr-durum" hidden></p>
-                </section>
+            </section>
 
-                <div class="giris-ayrac" aria-hidden="true"><span>veya</span></div>
-
-                <section class="parola-alani" aria-label="Kullanıcı adı ve parola ile giriş">
-                    <form id="girisFormu">
-                        <label for="kullaniciAdi">Kullanıcı adı</label>
-                        <input id="kullaniciAdi" name="username" type="text" autocomplete="username"
-                            autocapitalize="none" spellcheck="false" required>
-                        <label for="parola">Parola</label>
-                        <input id="parola" name="password" type="password"
-                            autocomplete="current-password" required>
-                        <label class="hatirla">
-                            <input id="beniHatirla" type="checkbox">
-                            Beni hatırla (30 gün)
-                        </label>
-                        <button id="girisDugmesi" type="submit" class="btn btn-primary giris-dugmesi">
-                            Giriş yap
-                        </button>
-                        <p id="girisHata" class="giris-hata" role="alert" hidden></p>
-                    </form>
-                    <p class="giris-alt">
-                        Hesabın yok mu? <a href="../kayit.html">Turbolu hesabı oluştur</a> ·
-                        <a href="../sifremi-unuttum.html">Parolamı unuttum</a>
-                    </p>
-                </section>
-            </div>
+            <p id="girisHata" class="giris-hata" role="alert" hidden></p>
 
             <p class="sifreleme-notu">
                 <i class="fa-solid fa-lock" aria-hidden="true"></i>
@@ -207,7 +182,7 @@
     </noscript>
 
     <script src="qr.js?v=1"></script>
-    <script src="app.js?v=3"></script>
+    <script src="app.js?v=4"></script>
     <script src="/site-account.js?v=20"></script>
 </body>
 </html>
