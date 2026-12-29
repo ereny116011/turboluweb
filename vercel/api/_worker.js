@@ -1770,10 +1770,22 @@ export default {
       const qrKodGecerliMi = (code) =>
         typeof code === 'string' && /^[A-Za-z0-9_-]{32,64}$/.test(code);
 
+      /* Base64 alanın tam istenen bayt uzunluğunda olduğunu doğrular. */
+      const b64Uzunluk = (deger, uzunluk) => {
+        if (typeof deger !== 'string' || deger.length > 200) return false;
+        try { return atob(deger).length === uzunluk; } catch (_) { return false; }
+      };
+
       if (path === '/api/chat/qr/start' && method === 'POST') {
         if (await rateLimited(`qr_start_rl:${clientIp()}`, 30, 3600)) {
           return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
         }
+        const govde = (await readJson().catch(() => null)) || {};
+        /* Web, bu oturuma özel geçici X25519 açık anahtarını gönderir;
+           telefon E2EE özel anahtarını yalnızca bu anahtara şifreleyip
+           aktarır, sunucu düz anahtarı hiç görmez. */
+        const webPublicKey = b64Uzunluk(govde.webPublicKey, 32)
+          ? govde.webPublicKey : null;
         const baytlar = crypto.getRandomValues(new Uint8Array(32));
         let ikili = '';
         for (const b of baytlar) ikili += String.fromCharCode(b);
@@ -1782,9 +1794,32 @@ export default {
         await env.MC_DB.put(await qrAnahtari(code), JSON.stringify({
           status: 'pending',
           createdAt: Date.now(),
-          expiry: Date.now() + QR_TTL_SEC * 1000
+          expiry: Date.now() + QR_TTL_SEC * 1000,
+          ...(webPublicKey ? { webPublicKey } : {})
         }), { expirationTtl: QR_TTL_SEC });
         return json({ ok: true, code, expiresIn: QR_TTL_SEC });
+      }
+
+      /* Telefon, onaydan önce web'in geçici açık anahtarını alır.
+         Yalnızca oturumlu cihaz ve kodu bilen sorabilir; dönen değer
+         açık anahtardır, gizli değildir. */
+      if (path === '/api/chat/qr/info' && method === 'POST') {
+        const user = await getUser(request.headers.get('Authorization'));
+        if (!user) return json({ error: 'Yetkisiz' }, 401);
+        if (await rateLimited(`qr_info_rl:${await sha256Hex(adKucuk(user.username))}`, 20, 3600) ||
+            await rateLimited(`qr_info_rl_ip:${clientIp()}`, 60, 3600)) {
+          return json({ error: 'Çok fazla deneme. Lütfen daha sonra tekrar dene.' }, 429);
+        }
+        const govde = (await readJson().catch(() => null)) || {};
+        if (!qrKodGecerliMi(govde.code)) {
+          return json({ error: 'Kod geçersiz veya süresi dolmuş.' }, 400);
+        }
+        const kayit = await getJSON(await qrAnahtari(govde.code));
+        if (!kayit || Number(kayit.expiry) <= Date.now() ||
+            kayit.status === 'approved') {
+          return json({ error: 'Kod geçersiz veya süresi dolmuş.' }, 400);
+        }
+        return json({ ok: true, webPublicKey: kayit.webPublicKey || null });
       }
 
       if (path === '/api/chat/qr/status' && method === 'GET') {
@@ -1814,7 +1849,12 @@ export default {
           if (!user || banActive(user)) return json({ status: 'expired' });
           user.lastLogin = new Date().toISOString();
           const token = await issueSession(user, true);
-          return json({ status: 'approved', token, username: user.username });
+          /* Şifreli anahtar aktarımı yalnızca bu tek cevapta gider;
+             kayıt yukarıda silindi, ikinci kez alınamaz. */
+          return json({
+            status: 'approved', token, username: user.username,
+            ...(kayit.keyTransfer ? { keyTransfer: kayit.keyTransfer } : {})
+          });
         });
       }
 
@@ -1840,6 +1880,20 @@ export default {
           if (kayit.status === 'approved') {
             return json({ error: 'Bu kod zaten onaylanmış.' }, 409);
           }
+          /* Anahtar aktarımı yalnızca web geçici anahtar gönderdiyse ve
+             alanlar tam boyundaysa saklanır; içerik şifrelidir, sunucu
+             çözemez. Eski uygulama göndermezse oturum anahtarsız açılır. */
+          const aktarim = govde.keyTransfer;
+          const keyTransfer = kayit.webPublicKey && aktarim &&
+              b64Uzunluk(aktarim.ephemeralPublicKey, 32) &&
+              b64Uzunluk(aktarim.nonce, 12) &&
+              b64Uzunluk(aktarim.ciphertext, 48)
+            ? {
+                ephemeralPublicKey: aktarim.ephemeralPublicKey,
+                nonce: aktarim.nonce,
+                ciphertext: aktarim.ciphertext
+              }
+            : null;
           const kalanSec = Math.max(1,
             Math.ceil((Number(kayit.expiry) - Date.now()) / 1000));
           await env.MC_DB.put(anahtar, JSON.stringify({
@@ -1847,7 +1901,8 @@ export default {
             username: user.username,
             createdAt: kayit.createdAt,
             expiry: kayit.expiry,
-            approvedAt: Date.now()
+            approvedAt: Date.now(),
+            ...(keyTransfer ? { keyTransfer } : {})
           }), { expirationTtl: kalanSec });
           return json({ ok: true, success: true });
         });

@@ -89,9 +89,11 @@
 
             <p class="sifreleme-notu">
                 <i class="fa-solid fa-lock" aria-hidden="true"></i>
-                Web'de uçtan uca şifreleme yok: telefondan gönderilen şifreli mesajlar
-                burada okunamaz, web'den gönderdiğin mesajlar düz metin gider.
-                Ortak bilgisayarda işin bitince çıkış yap.
+                QR ile bağlanırsan şifreli mesajlar burada da açılır ve
+                buradan gönderdiklerin de şifreli gider; anahtar yalnızca
+                bu tarayıcıda durur, çıkış yapınca silinir. Yukarıdan
+                parola ile girersen anahtar gelmez, şifreli mesajlar
+                okunamaz. Ortak bilgisayarda işin bitince çıkış yap.
             </p>
         </div>
     </main>
@@ -142,10 +144,10 @@
             <div id="sohbetSecilmedi" class="secilmedi">
                 <i class="fa-solid fa-comments" aria-hidden="true"></i>
                 <p>Soldan bir sohbet seç ya da yeni sohbet başlat.</p>
-                <p class="sifreleme-notu">
+                <p id="sifreNotuSecilmedi" class="sifreleme-notu">
                     <i class="fa-solid fa-lock" aria-hidden="true"></i>
-                    Web'de uçtan uca şifreleme yok: şifreli mesajlar burada okunamaz,
-                    web'den gönderilen mesajlar düz metin gider.
+                    Şifreli mesajlar, QR ile bağlanınca telefondan aktarılan
+                    anahtarla bu tarayıcıda da açılır.
                 </p>
             </div>
 
@@ -162,6 +164,7 @@
                     </div>
                 </header>
 
+                <p id="sifreDurumu" class="sifreleme-notu" hidden></p>
                 <div id="mesajlar" class="mesajlar" aria-live="polite" aria-label="Mesajlar"></div>
                 <p id="mesajDurum" class="mesaj-durum" aria-live="polite" hidden></p>
 
@@ -182,7 +185,7 @@
     </noscript>
 
     <script src="qr.js?v=1"></script>
-    <script src="app.js?v=4"></script>
-    <script src="/site-account.js?v=20"></script>
+    <script src="app.js?v=5"></script>
+    <script src="/site-account.js?v=21"></script>
 </body>
 </html>

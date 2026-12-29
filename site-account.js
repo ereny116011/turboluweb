@@ -24,6 +24,8 @@
     try {
       localStorage.removeItem('token');
       sessionStorage.removeItem('token');
+      /* TChat Web'in şifre anahtarı oturumla birlikte silinir. */
+      localStorage.removeItem('tchatE2eeSeed');
     } catch (_) { /* yoksay */ }
   };
   const style = document.createElement('link');

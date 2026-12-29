@@ -1,8 +1,11 @@
 /* TChat Web — WhatsApp Web tarzı tarayıcı istemcisi.
    Oturum, sitenin geri kalanıyla aynı anahtarlarda tutulur (token/user);
    turboluweb'de giriş yapmış kullanıcı burada da giriş yapmış sayılır.
-   Web'de uçtan uca şifreleme yoktur: e2ee1: ile başlayan mesajlar
-   okunamaz diye gösterilir, buradan gönderilenler düz metindir. */
+   QR ile bağlanınca telefon, E2EE özel anahtarını bu oturuma özel
+   geçici anahtara şifreleyip aktarır (sunucu düz anahtarı görmez);
+   anahtar yalnızca bu tarayıcıda saklanır, çıkışta silinir. Parola
+   girişiyle anahtar gelmez; o durumda şifreli mesajlar okunamaz ve
+   buradan gönderilenler düz metin gider, ekranda açıkça yazılır. */
 (function () {
   'use strict';
 
@@ -115,9 +118,12 @@
   function oturumTemizle() {
     token = '';
     ben = '';
+    e2eeSeed = null;
+    karsiAnahtarlar.clear();
     try {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
+      localStorage.removeItem('tchatE2eeSeed');
       sessionStorage.removeItem('token');
       sessionStorage.removeItem('user');
     } catch (_) { /* yoksay */ }
@@ -129,6 +135,231 @@
       var veri = ham ? JSON.parse(ham) : null;
       return veri && typeof veri.username === 'string' ? veri.username : '';
     } catch (_) { return ''; }
+  }
+
+
+  /* ---------- Uçtan uca şifreleme (telefonla aynı düzen) ----------
+     X25519 ECDH + HKDF-SHA256 (info: tchat-e2ee-v1) + AES-256-GCM.
+     Gövde: e2ee1:<nonce b64>:<şifreli+mac b64>. X25519, tarayıcı
+     desteğine güvenmemek için BigInt ile hesaplanır. */
+
+  var e2eeSeed = null;              /* Uint8Array(32) ya da null */
+  var karsiAnahtarlar = new Map();  /* kullanıcı -> CryptoKey|null */
+  var qrGizliAnahtar = null;        /* QR oturumuna özel geçici anahtar */
+
+  function b64Kodla(baytlar) {
+    var ikili = '';
+    baytlar.forEach(function (b) { ikili += String.fromCharCode(b); });
+    return btoa(ikili);
+  }
+
+  function b64Coz(metin) {
+    var ikili = atob(String(metin || ''));
+    var baytlar = new Uint8Array(ikili.length);
+    for (var i = 0; i < ikili.length; i++) baytlar[i] = ikili.charCodeAt(i);
+    return baytlar;
+  }
+
+  /* RFC 7748 X25519: gizli anahtar 32 bayt, açık anahtar 32 bayt. */
+  function x25519(gizli, uBayt) {
+    var P = (1n << 255n) - 19n;
+    var k = new Uint8Array(gizli);
+    k[0] &= 248; k[31] &= 127; k[31] |= 64;
+    var n = 0n;
+    for (var i = 31; i >= 0; i--) n = (n << 8n) | BigInt(k[i]);
+    var u = 0n;
+    var uu = new Uint8Array(uBayt);
+    uu[31] &= 127;
+    for (var j = 31; j >= 0; j--) u = (u << 8n) | BigInt(uu[j]);
+    u %= P;
+    var x1 = u, x2 = 1n, z2 = 0n, x3 = u, z3 = 1n, takas = 0n;
+    var a24 = 121665n;
+    function mod(a) { a %= P; return a < 0n ? a + P : a; }
+    for (var t = 254; t >= 0; t--) {
+      var bit = (n >> BigInt(t)) & 1n;
+      takas ^= bit;
+      if (takas) { var tmp = x2; x2 = x3; x3 = tmp; tmp = z2; z2 = z3; z3 = tmp; }
+      takas = bit;
+      var A = mod(x2 + z2), AA = mod(A * A), B = mod(x2 - z2), BB = mod(B * B);
+      var E = mod(AA - BB), C = mod(x3 + z3), D = mod(x3 - z3);
+      var DA = mod(D * A), CB = mod(C * B);
+      x3 = mod((DA + CB) * (DA + CB));
+      z3 = mod(x1 * mod((DA - CB) * (DA - CB)));
+      x2 = mod(AA * BB);
+      z2 = mod(E * mod(AA + a24 * E));
+    }
+    if (takas) { var tmp2 = x2; x2 = x3; x3 = tmp2; tmp2 = z2; z2 = z3; z3 = tmp2; }
+    /* z2^(P-2) mod P */
+    var sonuc = 1n, taban = z2, us = P - 2n;
+    while (us > 0n) {
+      if (us & 1n) sonuc = mod(sonuc * taban);
+      taban = mod(taban * taban);
+      us >>= 1n;
+    }
+    var cikti = mod(x2 * sonuc);
+    var baytlar = new Uint8Array(32);
+    for (var m = 0; m < 32; m++) {
+      baytlar[m] = Number(cikti & 255n);
+      cikti >>= 8n;
+    }
+    return baytlar;
+  }
+
+  function x25519Acik(gizli) {
+    var taban = new Uint8Array(32);
+    taban[0] = 9;
+    return x25519(gizli, taban);
+  }
+
+  function hkdfAnahtar(ortakSir, bilgi) {
+    return crypto.subtle.importKey('raw', ortakSir, 'HKDF', false, ['deriveKey'])
+      .then(function (anahtar) {
+        return crypto.subtle.deriveKey({
+          name: 'HKDF', hash: 'SHA-256',
+          salt: new Uint8Array(0),
+          info: new TextEncoder().encode(bilgi)
+        }, anahtar, { name: 'AES-GCM', length: 256 }, false,
+          ['encrypt', 'decrypt']);
+      });
+  }
+
+  function anahtarKaydet(seed, kullanici) {
+    e2eeSeed = seed;
+    karsiAnahtarlar.clear();
+    try {
+      localStorage.setItem('tchatE2eeSeed', JSON.stringify({
+        user: String(kullanici || '').toLocaleLowerCase('tr-TR'),
+        seed: b64Kodla(seed)
+      }));
+    } catch (_) { /* gizli mod: anahtar yalnızca bu sayfada yaşar */ }
+  }
+
+  /* Kayıtlı anahtarı yalnızca aynı hesabın oturumunda yükler. */
+  function anahtarYukle() {
+    e2eeSeed = null;
+    try {
+      var kayit = JSON.parse(localStorage.getItem('tchatE2eeSeed') || 'null');
+      if (kayit && ben &&
+          kayit.user === ben.toLocaleLowerCase('tr-TR')) {
+        var seed = b64Coz(kayit.seed);
+        if (seed.length === 32) e2eeSeed = seed;
+      } else if (kayit && ben) {
+        /* Başka hesabın anahtarı bu tarayıcıda durmasın. */
+        localStorage.removeItem('tchatE2eeSeed');
+      }
+    } catch (_) { /* bozuk kayıt yoksayılır */ }
+    sifreDurumunuGuncelle();
+  }
+
+  /* Anahtarın bu hesaba ait olduğunu sunucudaki açık anahtarla
+     karşılaştırır; uyuşmazsa (hesap değişmiş/anahtar yenilenmiş)
+     anahtarı siler, yanlış anahtarla çözmeye çalışmaz. */
+  function anahtarDogrula() {
+    if (!e2eeSeed || !ben) return;
+    var seed = e2eeSeed;
+    apiIstek('/api/chat/keys?user=' + encodeURIComponent(ben))
+      .then(function (veri) {
+        var sunucuAcik = veri && veri.publicKey;
+        if (!sunucuAcik) return;
+        if (b64Kodla(x25519Acik(seed)) !== sunucuAcik && e2eeSeed === seed) {
+          e2eeSeed = null;
+          karsiAnahtarlar.clear();
+          try { localStorage.removeItem('tchatE2eeSeed'); } catch (_) { /* yoksay */ }
+          sifreDurumunuGuncelle();
+          mesajImzasi = '';
+          if (aktifHedef) mesajlariYukle(true);
+          listeCiz();
+        }
+      })
+      .catch(function () { /* doğrulama yapılamazsa anahtar kalır */ });
+  }
+
+  function sifreDurumunuGuncelle() {
+    var not = el('sifreDurumu');
+    if (not) {
+      not.hidden = Boolean(e2eeSeed);
+      if (!e2eeSeed) {
+        not.innerHTML = '<i class="fa-solid fa-lock" aria-hidden="true"></i> ' +
+          'Şifreli mesajlar bu tarayıcıda açılamıyor: anahtar yalnızca ' +
+          'QR ile bağlanınca telefondan aktarılır. Çıkış yapıp QR kodu ' +
+          'okutursan şifreli mesajlar burada da açılır; o zamana kadar ' +
+          'buradan gönderdiklerin düz metin gider.';
+      }
+    }
+    var secilmediNotu = el('sifreNotuSecilmedi');
+    if (secilmediNotu) {
+      secilmediNotu.innerHTML = '<i class="fa-solid fa-lock" aria-hidden="true"></i> ' +
+        (e2eeSeed
+          ? 'Uçtan uca şifreli mesajlar bu tarayıcıda da açılıyor; ' +
+            'buradan gönderdiklerin de şifreli gider.'
+          : 'Şifreli mesajlar bu tarayıcıda açılamıyor: anahtar yalnızca ' +
+            'QR ile bağlanınca telefondan aktarılır.');
+    }
+  }
+
+  function karsiAnahtar(kisi) {
+    if (!e2eeSeed) return Promise.resolve(null);
+    if (karsiAnahtarlar.has(kisi)) {
+      return Promise.resolve(karsiAnahtarlar.get(kisi));
+    }
+    var seed = e2eeSeed;
+    return apiIstek('/api/chat/keys?user=' + encodeURIComponent(kisi))
+      .then(function (veri) {
+        var acik = veri && veri.publicKey;
+        if (!acik) { karsiAnahtarlar.set(kisi, null); return null; }
+        var ortak = x25519(seed, b64Coz(acik));
+        return hkdfAnahtar(ortak, 'tchat-e2ee-v1').then(function (anahtar) {
+          karsiAnahtarlar.set(kisi, anahtar);
+          return anahtar;
+        });
+      })
+      .catch(function () { return null; });
+  }
+
+  /* Şifreli gövdeyi çözer; anahtar yoksa/çözülemezse null döner. */
+  function govdeCoz(kisi, govde) {
+    var parcalar = String(govde || '').split(':');
+    if (parcalar.length !== 3 || parcalar[0] !== 'e2ee1') {
+      return Promise.resolve(null);
+    }
+    return karsiAnahtar(kisi).then(function (anahtar) {
+      if (!anahtar) return null;
+      return crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b64Coz(parcalar[1]) },
+        anahtar, b64Coz(parcalar[2])
+      ).then(function (acik) {
+        return new TextDecoder().decode(acik);
+      }).catch(function () { return null; });
+    });
+  }
+
+  /* Karşı anahtar varsa şifreler; yoksa düz metin döner (telefonla aynı). */
+  function govdeSifrele(kisi, metin) {
+    return karsiAnahtar(kisi).then(function (anahtar) {
+      if (!anahtar) return metin;
+      var nonce = crypto.getRandomValues(new Uint8Array(12));
+      return crypto.subtle.encrypt(
+        { name: 'AES-GCM', iv: nonce }, anahtar,
+        new TextEncoder().encode(metin)
+      ).then(function (sifreli) {
+        return 'e2ee1:' + b64Kodla(nonce) + ':' +
+          b64Kodla(new Uint8Array(sifreli));
+      });
+    }).catch(function () { return metin; });
+  }
+
+  /* QR onayıyla gelen şifreli anahtar aktarımını çözer. */
+  function aktarimiCoz(aktarim) {
+    if (!aktarim || !qrGizliAnahtar) return Promise.resolve(null);
+    var ortak = x25519(qrGizliAnahtar, b64Coz(aktarim.ephemeralPublicKey));
+    return hkdfAnahtar(ortak, 'tchat-qr-key-v1').then(function (anahtar) {
+      return crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b64Coz(aktarim.nonce) },
+        anahtar, b64Coz(aktarim.ciphertext));
+    }).then(function (acik) {
+      var seed = new Uint8Array(acik);
+      return seed.length === 32 ? seed : null;
+    }).catch(function () { return null; });
   }
 
   /* ---------- API ---------- */
@@ -213,7 +444,14 @@
     qrDurdur();
     el('qrKatman').hidden = true;
     qrDurumYaz('Kod alınıyor…');
-    apiIstek('/api/chat/qr/start', { method: 'POST', body: {}, oturumsuz: true })
+    /* Bu QR oturumuna özel geçici anahtar: telefon E2EE anahtarını
+       yalnızca buna şifreleyip aktarır. */
+    qrGizliAnahtar = crypto.getRandomValues(new Uint8Array(32));
+    apiIstek('/api/chat/qr/start', {
+      method: 'POST',
+      body: { webPublicKey: b64Kodla(x25519Acik(qrGizliAnahtar)) },
+      oturumsuz: true
+    })
       .then(function (veri) {
         if (!veri || !veri.code) throw new Error('Kod alınamadı.');
         qrKodu = String(veri.code);
@@ -267,7 +505,11 @@
           /* QR oturumu sunucuda 30 günlük açılır. */
           oturumKaydet(String(veri.token),
             { username: String(veri.username || '') }, true);
-          sohbetEkraniniGoster();
+          aktarimiCoz(veri.keyTransfer).then(function (seed) {
+            qrGizliAnahtar = null;
+            if (seed) anahtarKaydet(seed, ben);
+            sohbetEkraniniGoster();
+          });
         } else if (veri && veri.status === 'expired') {
           qrDurdur();
           qrKatmaniGoster('Kodun süresi doldu.', 'Yeni kod al');
@@ -343,7 +585,9 @@
 
   function onizlemeMetni(konusma) {
     var metin = String(konusma.lastText || '');
-    if (metin.indexOf('e2ee1:') === 0) metin = 'Şifreli mesaj';
+    if (metin.indexOf('e2ee1:') === 0) {
+      metin = konusma._cozulmusOnizleme || 'Şifreli mesaj';
+    }
     if (!metin) return '';
     if (konusma.lastFrom && konusma.lastFrom === ben) return 'Sen: ' + metin;
     if (konusma.isGroup && konusma.lastFrom) return konusma.lastFrom + ': ' + metin;
@@ -404,6 +648,17 @@
     return apiIstek('/api/chat/conversations').then(function (veri) {
       konusmalar = Array.isArray(veri) ? veri : [];
       listeCiz();
+      if (e2eeSeed) {
+        konusmalar.forEach(function (k) {
+          if (k.isGroup || String(k.lastText || '').indexOf('e2ee1:') !== 0) return;
+          govdeCoz(k.with, k.lastText).then(function (acik) {
+            if (acik !== null && k._cozulmusOnizleme !== acik) {
+              k._cozulmusOnizleme = acik;
+              listeCiz();
+            }
+          });
+        });
+      }
       if (aktifHedef) {
         var guncel = konusmalar.filter(function (k) {
           return k.with === aktifHedef;
@@ -560,8 +815,33 @@
           ? veri.group.members.length : aktifBilgi.memberCount;
         baslikGuncelle();
       }
-      mesajlariCiz(ilk);
-      if (yeniVar && !ilk && !document.hidden) okunduIsaretle();
+      var grupMu = aktifBilgi && aktifBilgi.isGroup;
+      var cozulecekler = [];
+      if (e2eeSeed && !grupMu) {
+        gelenler.forEach(function (m) {
+          if (!m || m.deleted) return;
+          if (String(m.body || '').indexOf('e2ee1:') === 0 &&
+              m._cozulmus === undefined) {
+            cozulecekler.push(govdeCoz(hedef, m.body).then(function (acik) {
+              m._cozulmus = acik;
+            }));
+          }
+          if (m.replyTo &&
+              String(m.replyTo.text || '').indexOf('e2ee1:') === 0 &&
+              m.replyTo._cozulmus === undefined) {
+            cozulecekler.push(
+              govdeCoz(hedef, m.replyTo.text).then(function (acik) {
+                m.replyTo._cozulmus = acik;
+              }));
+          }
+        });
+      }
+      return Promise.all(cozulecekler).then(function () {
+        if (hedef !== aktifHedef) return;
+        mesajImzasi = '';
+        mesajlariCiz(ilk);
+        if (yeniVar && !ilk && !document.hidden) okunduIsaretle();
+      });
     }).catch(function (hata) {
       if (hedef !== aktifHedef || oturumDustuMu(hata)) return;
       if (ilk) {
@@ -643,7 +923,7 @@
       var alintiMetni = String(mesaj.replyTo.text);
       alinti.textContent = (mesaj.replyTo.from ? mesaj.replyTo.from + ': ' : '') +
         (alintiMetni.indexOf('e2ee1:') === 0
-          ? 'Şifreli mesaj'
+          ? (mesaj.replyTo._cozulmus || 'Şifreli mesaj').slice(0, 160)
           : alintiMetni.slice(0, 160));
       balon.appendChild(alinti);
     }
@@ -655,10 +935,16 @@
     } else if (mesaj.type === 'image' || mesaj.type === 'video' ||
         mesaj.type === 'audio') {
       medyaYukle(govde, mesaj);
+    } else if (String(mesaj.body || '').indexOf('e2ee1:') === 0 &&
+        mesaj._cozulmus) {
+      govde.textContent = mesaj._cozulmus;
     } else if (String(mesaj.body || '').indexOf('e2ee1:') === 0) {
       govde.className = 'sifreli';
       govde.innerHTML = '<i class="fa-solid fa-lock" aria-hidden="true"></i> ' +
-        'Bu mesaj uçtan uca şifreli, web\'de okunamaz.';
+        (e2eeSeed
+          ? 'Şifreli mesaj çözülemedi.'
+          : 'Bu mesaj uçtan uca şifreli; anahtar bu tarayıcıda yok. ' +
+            'QR ile bağlanınca burada da açılır.');
     } else {
       govde.textContent = String(mesaj.body || '');
     }
@@ -744,11 +1030,18 @@
     gonderiliyor = true;
     el('gonderDugmesi').disabled = true;
     var hedef = aktifHedef;
-    apiIstek('/api/chat/message', {
-      method: 'POST',
-      body: { to: hedef, type: 'text', body: metin }
+    var grupMu = aktifBilgi && aktifBilgi.isGroup;
+    (grupMu ? Promise.resolve(metin) : govdeSifrele(hedef, metin))
+    .then(function (govdeMetni) {
+      return apiIstek('/api/chat/message', {
+        method: 'POST',
+        body: { to: hedef, type: 'text', body: govdeMetni }
+      });
     }).then(function (veri) {
       if (veri && veri.message && veri.message.id && hedef === aktifHedef) {
+        if (String(veri.message.body || '').indexOf('e2ee1:') === 0) {
+          veri.message._cozulmus = metin;
+        }
         mesajlar.set(veri.message.id, veri.message);
         var guncel = Number(veri.message.createdAt) || 0;
         if (guncel > sonGuncelleme) sonGuncelleme = guncel;
@@ -786,6 +1079,8 @@
 
   function sohbetEkraniniGoster() {
     qrDurdur();
+    if (!e2eeSeed) anahtarYukle(); else sifreDurumunuGuncelle();
+    anahtarDogrula();
     el('girisEkrani').hidden = true;
     el('sohbetEkrani').hidden = false;
     el('benAdi').textContent = ben || 'TChat';
