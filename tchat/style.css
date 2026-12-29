@@ -1,10 +1,25 @@
-/* TChat Web — portalın diliyle aynı: üst çubuk ve menü ../style.css'ten,
-   renk/font/kart dili oradan gelir; burada yalnızca sohbet düzeni var. */
+/* TChat Web — portalın diliyle aynı: üst çubuk ../style.css'ten,
+   hesap alanı (Giriş yap / Kaydol / kullanıcı / Çıkış) site-account.js'ten
+   gelir; burada yalnızca sohbet düzeni var. */
 
 .tchat-body {
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
+}
+
+/* Üst çubuk gezinme için değil hesap için: marka solda, hesap alanı
+   sağda, tema düğmesi en sağda. */
+.tchat-body .site-header .site-account { order: 1; }
+.tchat-body .site-header #temaDugmesi { order: 2; }
+
+@media (max-width: 540px) {
+  .tchat-body .site-account-name {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 [hidden] {
